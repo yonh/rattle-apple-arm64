@@ -6,6 +6,10 @@ on:
       - apple-arm64
   workflow_dispatch:
 
+concurrency:
+  group: apple-arm64-validation-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   macos-arm64:
     name: macOS arm64 end-to-end check
@@ -38,6 +42,7 @@ jobs:
           path: antt/target
           key: macos-arm64-antt-${{ hashFiles('antt/Cargo.lock', 'antt/rust-toolchain.toml') }}
           restore-keys: macos-arm64-antt-
+          save-always: true
 
       - name: Build AnTT
         timeout-minutes: 90

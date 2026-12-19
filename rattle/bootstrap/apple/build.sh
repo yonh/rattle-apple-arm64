@@ -316,16 +316,20 @@ compile_only=
 if [ "$artifact" = relocatable ]; then compile_only=-c; fi
 if command -v xcrun >/dev/null 2>&1; then
   clang_cmd=(xcrun --sdk "$sdk" clang)
+  cross_link_flags=()
 else
-  # Linux clang can still emit relocatable Mach-O objects, which is useful for
-  # cross-checking the verifier. Linked executables normally require Apple's SDK.
+  # Linux clang can emit relocatable Mach-O objects and, through ld64.lld,
+  # link executables that need no libSystem symbols. Runtime programs with
+  # Darwin imports still require Apple's SDK.
   clang_cmd=(clang)
+  cross_link_flags=()
+  if [ -z "$artifact" ]; then cross_link_flags=(-fuse-ld=lld -nostdlib); fi
 fi
 if "$verify"; then
   image=$output_path
 else
   image=$work/linked
-  "${clang_cmd[@]}" -target "$target" ${compile_only:+"$compile_only"} -x assembler "$asm_file" -o "$image"
+  "${clang_cmd[@]}" -target "$target" ${compile_only:+"$compile_only"} "${cross_link_flags[@]}" -x assembler "$asm_file" -o "$image"
 fi
 
 # Verify the exact Mach-O bytes against the lowered MIR.

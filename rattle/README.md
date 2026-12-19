@@ -88,6 +88,8 @@ AnTT checks all 256 inputs for single-argument `u8 -> u8` and `i8 -> i8` data-de
 
 Use `--verify --object` to check an existing object; `MachO.antt` verifies the exact exported symbol count and `__TEXT,__text` size so unverified extra definitions are rejected. To check linked instructions, keep the symbols exported and run `bootstrap/apple/build.sh --verify --linked ios build/distance.rt Example.app/Example`. The [Mach-O reader](bootstrap/apple/src/MachO.antt) requires strong exports in the [dyld trie](bootstrap/apple/src/Dyld.antt) and matching entries in `LC_FUNCTION_STARTS`.
 
+Linux cannot run these binaries, but a system clang that knows Mach-O can cross-check relocatable objects there: `--object` uses `xcrun` when present and plain `clang` otherwise. Building or checking linked executables still requires Apple's SDK on a Mac.
+
 ### Proof scope
 
 [AnTT](bootstrap/apple/src/Lib.antt) checks that the selected `main` or exported symbols return results permitted by the MIR. For framed runtime calls it also checks the 96-byte stack frame, branches, import stubs, arguments and replies. [The exit proof](bootstrap/apple/src/Darwin.antt) gives a fair MIR run and carries over any separately proved postcondition.

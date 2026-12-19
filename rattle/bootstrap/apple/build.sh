@@ -314,11 +314,18 @@ proof=$(< "$proof_file")
 
 compile_only=
 if [ "$artifact" = relocatable ]; then compile_only=-c; fi
+if command -v xcrun >/dev/null 2>&1; then
+  clang_cmd=(xcrun --sdk "$sdk" clang)
+else
+  # Linux clang can still emit relocatable Mach-O objects, which is useful for
+  # cross-checking the verifier. Linked executables normally require Apple's SDK.
+  clang_cmd=(clang)
+fi
 if "$verify"; then
   image=$output_path
 else
   image=$work/linked
-  xcrun --sdk "$sdk" clang -target "$target" ${compile_only:+"$compile_only"} -x assembler "$asm_file" -o "$image"
+  "${clang_cmd[@]}" -target "$target" ${compile_only:+"$compile_only"} -x assembler "$asm_file" -o "$image"
 fi
 
 # Verify the exact Mach-O bytes against the lowered MIR.

@@ -9,6 +9,7 @@ A model of an arm64 Mach-O process on macOS, iOS and the iOS Simulator. The mode
 | `LibSystem` | The calling convention and results of the `libSystem.B.dylib` calls that the runtime makes |
 | `Behavior`, `Traces` | What a run shows, reusing `RattleBehavior` |
 | `Process` | Threads, steps and fair runs, over `RattleArm64` |
+| `Instructions` | How a Darwin instruction step matches the processor and its store buffer |
 | `Executable`, `Claim`, `Library` | `IsCompiledFrom`, `MeetsClaim` and `IsCompiledLibraryFrom` |
 | `Threads` | `darwin_simulation_runs_as` derives `RunsAs` from a fair simulation |
 
@@ -36,15 +37,37 @@ The [linker proof](../../../../bootstrap/arm64/proof/src/Linker.antt) starts wit
 
 The [loader proof](../../../../bootstrap/arm64/proof/src/Relocations.antt) shows that dyld binds imports inside the GOT page. The relocation table and constants retain their bytes and are read-only. Initialized variables start writable. Each 24-byte relocation record has two readable offsets and names a writable eight-byte destination above the table.
 
-For every valid launch that meets the build conditions, AnTT proves that [startup](../../../../bootstrap/arm64/proof/src/Startup.antt) can run from the entry point through [pointer relocation](../../../../bootstrap/arm64/proof/src/RelocationLoop.antt). The code saves `argc`, `argv` and `envp` in X19–X21, computes the image base and fills in the pointers. At the end, the stack pointer is unchanged and memory agrees with `filled_in` for the entire relocation list. This execution flushes each store immediately. The proof stops before the runtime records the input bounds and calls `main`.
+For each valid launch, [`startup`](../../../../bootstrap/arm64/proof/src/Relocations.antt) constructs a Darwin execution that flushes each store immediately. [Entry](../../../../bootstrap/arm64/proof/src/Startup.antt) saves `argc`, `argv` and `envp` in X19–X21 and computes the image base in X22. The [relocation loop](../../../../bootstrap/arm64/proof/src/RelocationLoop.antt) writes the pointers. The [input loops](../../../../bootstrap/arm64/proof/src/InputLoop.antt) record all six input bounds without changing the code or import slots.
+
+The [stack check](../../../../bootstrap/arm64/proof/src/StackProbe.antt) subtracts the size reported by [libpthread](https://github.com/apple-oss-distributions/libpthread/blob/main/src/pthread.c#L929-L1001) from the top of the current thread’s stack. If SP has at least 8 MiB plus 4,112 bytes below it, the process reaches the linked `main` with the required calling convention. SP is unchanged, X27 holds the stack limit, X28 is zero and X30 points to the exit sequence. Otherwise the process takes the overflow trap. One smoke run uses exactly the required space. A second launch with 16 bytes less traps before `main`.
+
+The model assumes the three pthread calls succeed on entry and report the mapped stack bounds. It leaves libSystem’s own stack use unspecified.
+
+For a safe MIR program, [`initial`](../../../../bootstrap/arm64/proof/src/InitialMemory.antt) places the static variables at their linked addresses and the input arrays at their launch addresses. [`main_memory`](../../../../bootstrap/arm64/proof/src/StaticBytes.antt) proves that the blocks are disjoint, lie outside the call stack and have the permissions MIR needs. Every initialized byte agrees with RAM, including zero-filled storage and relocated pointers. Uninitialized bytes may have any value.
+
+The [input proof](../../../../bootstrap/arm64/proof/src/InputBytes.antt) checks the strings, both null-terminated pointer vectors and the six bounds. It also checks which MIR block each pointer refers to. If both vectors are empty, the empty string block starts just after `envp`.
+
+[`observe`](../../../../bootstrap/arm64/proof/src/Relocations.antt) matches either startup outcome to MIR. At `main`, MIR is about to [reserve the first frame](../../../../bootstrap/arm64/proof/src/Entering.antt). For the trap, MIR declines that reservation. Both paths have an empty trace and satisfy the resource bounds.
+
+With enough stack space, [`runs_main`](../../../../bootstrap/arm64/proof/src/Main.antt) starts the simulation with the registers and memory reached by startup. The proof checks the page permissions at entry and shows that the main thread can take its first instruction, even if the linker placed an overflow stub there. [`functions_compose`](../function/src/Proofs/Compose.antt) follows nested and recursive calls into their callees. Runtime calls still rely on their contracts.
+
+For a ready thread in a live process, [`instruction_step`](src/Instructions.antt) requires a matching instruction fetch outside the library trampolines and Darwin permissions for the accesses the processor allows. With a drained buffer the thread can advance. Even with earlier stores pending, each `advancing` step by that thread matches a processor step using the bytes the thread sees. Atomic updates require both read and write permission. If an exclusive store discards its status in `WZR`, the [memory effect](tests/src/Lib.antt) distinguishes success from failure.
+
+[`execute`](../../../../bootstrap/arm64/proof/src/Main.antt) constructs one such path from the function proof’s `Executes` contract. It can flush pending stores in order first. The same module proves that a matching instruction or any permitted flush by that thread preserves executable bytes, import slots, stack bounds, the event trace and the resource ledger. It assumes no pending store targets a read-only byte and no page is both writable and executable. Startup establishes both facts.
 
 The [launch model](src/Process.antt) follows [XNU’s stack layout](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_exec.c#L5484-L5604). It assumes adjacent null-terminated `argv` and `envp` vectors above SP, followed by a possibly separate block of consecutive argument and environment strings. `argv_word`, `envp_word` and `string_byte` prove what the process reads there. The smoke tests inspect all six bounds at `main` with both lists empty, either list empty, and both populated.
 
-Changing `A` to `@` in the smoke program’s string and re-signing it left the exit status at 42. The code check alone accepted it. The data check rejected it, along with edits to the relocation record and the variable it initializes.
+On macOS, the iOS Simulator and an iPhone XS Max, the [argument example](../../../../reference/stage0/README.md#apple-targets) printed `Z` and exited 90 for `Z`, then printed `A` and exited 65 for `Alpha`. AnTT checked the developer-signed iPhone executable.
 
-[MatchesMIR](../../../../bootstrap/arm64/backend/tests/src/Lib.antt) checks six complete runs of the same typed program. Each starts at a valid launch with a nonzero slide, checks the relocated pointer and stack bounds at `main`, and reaches an exit with the same status and full event trace as a possible MIR execution. This includes the bytes sent to `write` and the stack argument to `fcntl`. The four native cases above are joined by a short write and an interrupted `dup` in the model.
+In a second test a helper replaced the middle bytes of a 32-bit word through a pointer. The caller read back `0x0a434241`, printed `ABC` and exited 66 on all three platforms. Changing one bit in the helper changed `C` to `B`. The re-signed macOS copy exited 3 before printing. Its layout passed, but AnTT rejected the modified code.
+
+A test program followed two links in a cycle and added the values it found (25 and 17). Redirecting the first link to itself and re-signing the file changed the exit code from 42 to 34. The program printed the same text. The layout check passed and the payload check rejected the changed file.
+
+[MatchesMIR](../../../../bootstrap/arm64/backend/tests/src/Lib.antt) checks six complete runs of the same typed program. Each starts at a valid launch with a nonzero slide, checks both fields of the message struct and the stack bounds at `main`, and reaches an exit with the same status and full event trace as a possible MIR execution. This includes the bytes sent to `write` and the stack argument to `fcntl`. The four native cases above are joined by a short write and an interrupted `dup` in the model.
 
 In the [source example](../../../../reference/stage0/README.md#apple-targets), changing `ADD` to `SUB` in a copy of `plus` and signing it again changed the exit status from 37 to 31. The Mach-O layout checks passed. AnTT rejected the code comparison and could no longer derive the function contract for that file.
+
+[`matches_return`](../../../../bootstrap/arm64/proof/src/Main.antt) assumes matching executions through the body of `main`, including the visible calls. It takes the last two MIR steps and uses source safety to show the result is a byte. Given the same execution invariant at return, `drain_for_exit` flushes the remaining stores and supplies the [exit proof](../../../../bootstrap/arm64/proof/src/Exit.antt) with the state it needs to call [`_exit`](../../../../bootstrap/arm64/proof/src/Bindings.antt). The final status and visible calls match MIR.
 
 The [test driver](tests/src/Lib.antt) drains stores in order, supplies specific library replies and checks each step against `DarwinStep`. Changing the return value on the unused `math_test` branch from 99 to 98 in a copy of the executable left all six traces unchanged. The placement check rejected the modified file. Other schedules, replies and programs still require a compiler proof.
 
@@ -80,12 +103,10 @@ On a defined return, [`return_runs`](../../../../bootstrap/arm64/proof/src/Retur
 
 `IsCompiledFrom` requires a defined `main` and a valid launch. On every permitted launch of a safe source, `RunsAs` requires each runnable thread to have a non-crashing step once its stores drain. A pending buffer can flush its oldest store. The [tests](tests/src/Lib.antt) prove the exit-zero example and rule out replacing its first instruction with a store to an unmapped page.
 
-Stores use the decoded operands and the registers before writeback. Atomic updates require read and write access to every affected byte. Exclusive stores must report a status consistent with the memory change.
-
 The POSIX call model reconstructs arguments from registers and the variadic stack slot, then uses the [Darwin call table](../../../../logic/darwin/calls/src/Rows.antt) to read the outgoing buffers. It saves the output destinations until the reply. A successful reply can overwrite only the returned prefixes of writable buffers. An error updates the thread's four-byte `errno` cell. These writes invalidate overlapping exclusive monitors.
 
 ## Open obligations
 
-- Stage 0 still needs proofs for indirect calls and other statements outside `supports_body`. A full process proof must cover other store schedules, the rest of startup, runtime calls and fair progress at every related state.
+- The instruction proof still needs to be composed with MIR memory operations and runtime calls throughout `main`. A full process proof must establish the permissions for each access, preserve the execution invariant across other threads’ steps and show fair progress. Stage 0 also needs proofs for indirect calls and other statements outside `supports_body`.
 - The executable checker recognizes the linker's command order. It does not authenticate signatures or model the OS loader in full. The process model treats `__LINKEDIT` as loader metadata. The object-file model still takes its section and export records as inputs.
 - The model cannot yet describe vectored I/O, `kevent`, or buffers whose sizes must be read through pointers. Those requests cannot step. Descriptor lifetimes, signal handling and child-thread startup still need a model.

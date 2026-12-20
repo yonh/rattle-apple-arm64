@@ -229,6 +229,8 @@ jobs:
           rm -rf build/stage0-ci-example "$RUNNER_TEMP/stage0-work"
           mkdir -p build/stage0-ci-example
           cat > build/stage0-ci-example/main.rt <<'PROGRAM'
+          #![targets("aarch64-macos")]
+
           fn plus(x: u8) -> u8 { x + 3 }
           fn main() -> u8 { plus(34) }
           PROGRAM
@@ -258,6 +260,45 @@ jobs:
             codesign --verify --strict --verbose=2 "$ARTIFACTS/stage0-plus"
           } > "$ARTIFACTS/stage0-plus-macho.log" 2>&1
           test "$run_rc" -eq 37
+
+      - name: Build and run the bump allocator smoke program
+        timeout-minutes: 180
+        run: |
+          cd rattle
+          rm -rf build/stage0-bump-ci "$RUNNER_TEMP/stage0-bump-work"
+          mkdir -p build/stage0-bump-ci
+          cat > build/stage0-bump-ci/crates <<'CRATES'
+          core ../../library/core/src/lib.rt
+          global ../../library/global/src/lib.rt
+          alloc ../../library/alloc/src/lib.rt global
+          bump ../../library/bump/src/lib.rt
+          app ../../tests/programs/bare/src/main.rt alloc bump
+          CRATES
+          set +e
+          WORK="$RUNNER_TEMP/stage0-bump-work" JOBS=2 JOB_MEMORY=4 \
+            reference/stage0/stage0.sh --unproved --target macos \
+            build/stage0-bump-ci/crates "$ARTIFACTS/stage0-bump-box" \
+            > "$ARTIFACTS/stage0-bump-driver.log" 2>&1
+          rc=$?
+          set -e
+          echo "$rc" > "$ARTIFACTS/stage0-bump-driver.exitcode"
+          work="$RUNNER_TEMP/stage0-bump-work/macos"
+          for f in proof.log target.log image.log skipped uncompiled stubs; do
+            if [ -f "$work/$f" ]; then cp "$work/$f" "$ARTIFACTS/stage0-bump-$f"; fi
+          done
+          tail -200 "$ARTIFACTS/stage0-bump-driver.log"
+          test "$rc" -eq 0
+          set +e
+          "$ARTIFACTS/stage0-bump-box" > "$ARTIFACTS/stage0-bump-box.stdout" 2> "$ARTIFACTS/stage0-bump-box.stderr"
+          run_rc=$?
+          set -e
+          echo "$run_rc" > "$ARTIFACTS/stage0-bump-box.exitcode"
+          {
+            file "$ARTIFACTS/stage0-bump-box"
+            otool -hv "$ARTIFACTS/stage0-bump-box"
+            codesign --verify --strict --verbose=2 "$ARTIFACTS/stage0-bump-box"
+          } > "$ARTIFACTS/stage0-bump-box-macho.log" 2>&1
+          test "$run_rc" -eq 5
 
       - name: Upload stage-0 artifacts
         if: always()

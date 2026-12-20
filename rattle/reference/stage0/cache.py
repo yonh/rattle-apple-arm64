@@ -6,7 +6,7 @@
 
 The compiler's own output names are structural, not content-addressed.  This
 small boundary tool is the only place that decides when a structural output may
-be reused: a crate's key covers the target, limits, AnTT build, compiler inputs,
+be reused: a crate's key covers the target, limits, evaluator and compiler sources,
 the manifest prefix below it, and every `.rt` file stage0 reads for that crate.
 """
 
@@ -16,7 +16,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
@@ -51,16 +50,21 @@ def update_file_contents(hasher, path):
 
 def common_fingerprint(antt):
     h = hashlib.sha256()
-    try:
-        version = subprocess.check_output([antt, "--version"], text=True).strip()
-    except Exception as error:
-        raise SystemExit(f"stage0 cache: cannot run {antt}: {error}")
-    # Keep only the source stamp: evaluation semantics come from the sources,
-    # which COMMON_INPUTS also hashes directly. The linker build id differs
-    # between platforms, and entries are meant to move across machines; the
-    # final executable's byte-level proof still runs on every use.
-    stamp = re.search(r"src-[0-9a-f]+", version)
-    h.update(b"antt\0" + (stamp.group(0) if stamp else version).encode() + b"\0")
+    if not Path(antt).is_file():
+        raise SystemExit(f"stage0 cache: cannot run {antt}: no such file")
+    # Evaluation semantics come from the evaluator's sources, so those are
+    # hashed directly, except its build output: target/ is platform-dependent,
+    # and entries are meant to move across machines. `antt --version` cannot
+    # key them: its stamp covers rustc -vV, the target triple and the linker's
+    # build id, which all differ across platforms by construction. The final
+    # executable's byte-level proof still runs on every use.
+    evaluator = RATTLE.parent / "antt"
+    for base, dirs, files in os.walk(evaluator, followlinks=True):
+        dirs[:] = sorted(d for d in dirs if d not in ("target", "__pycache__"))
+        for file in sorted(files):
+            path = Path(base) / file
+            if path.is_file() and not file.endswith(".pyc"):
+                update_file(h, evaluator, path)
     for name in LIMIT_VARS:
         h.update(name.encode() + b"=" + os.environ.get(name, "").encode() + b"\0")
     for name in ("SKIPPED", "UNCOMPILED"):

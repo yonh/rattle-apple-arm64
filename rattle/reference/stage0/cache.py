@@ -66,10 +66,13 @@ def common_fingerprint(antt):
     for name in COMMON_INPUTS:
         root = RATTLE / name
         for base, dirs, files in os.walk(root, followlinks=True):
-            dirs.sort()
+            # Bytecode is derived from sources the walk already covers. It
+            # appears whenever cache.py is imported instead of run, and its
+            # bytes embed volatile metadata, so it must not key the cache.
+            dirs[:] = sorted(d for d in dirs if d != "__pycache__")
             for file in sorted(files):
                 path = Path(base) / file
-                if path.is_file():
+                if path.is_file() and not file.endswith(".pyc"):
                     update_file(h, RATTLE, path)
     return h.hexdigest()
 

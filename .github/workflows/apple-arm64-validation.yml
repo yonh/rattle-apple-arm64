@@ -408,6 +408,49 @@ jobs:
           test "$run_rc" -eq 0
           test "$(cat "$ARTIFACTS/stage0-cat.stdout")" = "$input"
 
+      - name: Build and run the standard library head program
+        timeout-minutes: 240
+        run: |
+          cd rattle
+          rm -rf build/stage0-head-ci "$RUNNER_TEMP/stage0-head-work"
+          mkdir -p build/stage0-head-ci
+          cat > build/stage0-head-ci/crates <<'CRATES'
+          core ../../library/core/src/lib.rt
+          global ../../library/global/src/lib.rt
+          alloc ../../library/alloc/src/lib.rt global
+          os ../../library/os/src/lib.rt
+          access ../../library/access/src/lib.rt os
+          heap ../../library/heap/src/lib.rt access os
+          std ../../library/std/src/lib.rt access alloc global heap os
+          app ../../tests/programs/head/src/main.rt std
+          CRATES
+          set +e
+          WORK="$RUNNER_TEMP/stage0-head-work" JOBS=2 JOB_MEMORY=4 \
+            reference/stage0/cached.sh --unproved --target macos \
+            build/stage0-head-ci/crates "$ARTIFACTS/stage0-head" \
+            > "$ARTIFACTS/stage0-head-driver.log" 2>&1
+          rc=$?
+          set -e
+          echo "$rc" > "$ARTIFACTS/stage0-head-driver.exitcode"
+          work="$RUNNER_TEMP/stage0-head-work/macos"
+          for f in proof.log target.log image.log skipped uncompiled stubs; do
+            if [ -f "$work/$f" ]; then cp "$work/$f" "$ARTIFACTS/stage0-head-$f"; fi
+          done
+          tail -200 "$ARTIFACTS/stage0-head-driver.log"
+          test "$rc" -eq 0
+          set +e
+          printf 'first line\nsecond line\n' | "$ARTIFACTS/stage0-head" > "$ARTIFACTS/stage0-head.stdout" 2> "$ARTIFACTS/stage0-head.stderr"
+          run_rc=$?
+          set -e
+          echo "$run_rc" > "$ARTIFACTS/stage0-head.exitcode"
+          {
+            file "$ARTIFACTS/stage0-head"
+            otool -hv "$ARTIFACTS/stage0-head"
+            codesign --verify --strict --verbose=2 "$ARTIFACTS/stage0-head"
+          } > "$ARTIFACTS/stage0-head-macho.log" 2>&1
+          test "$run_rc" -eq 0
+          test "$(cat "$ARTIFACTS/stage0-head.stdout")" = "first line"
+
       - name: Save the stage-0 compiler cache
         if: always()
         uses: actions/cache/save@v4

@@ -153,8 +153,16 @@ jobs:
     env:
       ARTIFACTS: ${{ github.workspace }}/artifacts-stage0
       ANTT: ${{ github.workspace }}/antt/target/release/antt
+      STAGE0_CACHE_DIR: ${{ github.workspace }}/rattle/build/stage0-cache
     steps:
       - uses: actions/checkout@v4
+
+      - name: Restore the stage-0 compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: rattle/build/stage0-cache
+          key: stage0-cache-v1-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: stage0-cache-v1-
 
       - name: Record host environment
         run: |
@@ -237,7 +245,7 @@ jobs:
           printf 'core ../../bootstrap/apple/core.rt\napp main.rt core\n' > build/stage0-ci-example/crates
           set +e
           WORK="$RUNNER_TEMP/stage0-work" JOBS=2 JOB_MEMORY=2 \
-            reference/stage0/stage0.sh --unproved --target macos \
+            reference/stage0/cached.sh --unproved --target macos \
             build/stage0-ci-example/crates "$ARTIFACTS/stage0-plus" \
             > "$ARTIFACTS/stage0-driver.log" 2>&1
           rc=$?
@@ -276,7 +284,7 @@ jobs:
           CRATES
           set +e
           WORK="$RUNNER_TEMP/stage0-bump-work" JOBS=2 JOB_MEMORY=4 \
-            reference/stage0/stage0.sh --unproved --target macos \
+            reference/stage0/cached.sh --unproved --target macos \
             build/stage0-bump-ci/crates "$ARTIFACTS/stage0-bump-box" \
             > "$ARTIFACTS/stage0-bump-driver.log" 2>&1
           rc=$?
@@ -299,6 +307,54 @@ jobs:
             codesign --verify --strict --verbose=2 "$ARTIFACTS/stage0-bump-box"
           } > "$ARTIFACTS/stage0-bump-box-macho.log" 2>&1
           test "$run_rc" -eq 5
+
+      - name: Build and run the heap allocator smoke program
+        timeout-minutes: 180
+        run: |
+          cd rattle
+          rm -rf build/stage0-heap-ci "$RUNNER_TEMP/stage0-heap-work"
+          mkdir -p build/stage0-heap-ci
+          cat > build/stage0-heap-ci/crates <<'CRATES'
+          core ../../library/core/src/lib.rt
+          global ../../library/global/src/lib.rt
+          alloc ../../library/alloc/src/lib.rt global
+          os ../../library/os/src/lib.rt
+          access ../../library/access/src/lib.rt os
+          heap ../../library/heap/src/lib.rt access os
+          app ../../tests/programs/bare_heap/src/main.rt alloc heap
+          CRATES
+          set +e
+          WORK="$RUNNER_TEMP/stage0-heap-work" JOBS=2 JOB_MEMORY=4 \
+            reference/stage0/cached.sh --unproved --target macos \
+            build/stage0-heap-ci/crates "$ARTIFACTS/stage0-heap-box" \
+            > "$ARTIFACTS/stage0-heap-driver.log" 2>&1
+          rc=$?
+          set -e
+          echo "$rc" > "$ARTIFACTS/stage0-heap-driver.exitcode"
+          work="$RUNNER_TEMP/stage0-heap-work/macos"
+          for f in proof.log target.log image.log skipped uncompiled stubs; do
+            if [ -f "$work/$f" ]; then cp "$work/$f" "$ARTIFACTS/stage0-heap-$f"; fi
+          done
+          tail -200 "$ARTIFACTS/stage0-heap-driver.log"
+          test "$rc" -eq 0
+          set +e
+          "$ARTIFACTS/stage0-heap-box" > "$ARTIFACTS/stage0-heap-box.stdout" 2> "$ARTIFACTS/stage0-heap-box.stderr"
+          run_rc=$?
+          set -e
+          echo "$run_rc" > "$ARTIFACTS/stage0-heap-box.exitcode"
+          {
+            file "$ARTIFACTS/stage0-heap-box"
+            otool -hv "$ARTIFACTS/stage0-heap-box"
+            codesign --verify --strict --verbose=2 "$ARTIFACTS/stage0-heap-box"
+          } > "$ARTIFACTS/stage0-heap-box-macho.log" 2>&1
+          test "$run_rc" -eq 5
+
+      - name: Save the stage-0 compiler cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: rattle/build/stage0-cache
+          key: stage0-cache-v1-${{ github.sha }}-${{ github.run_attempt }}
 
       - name: Upload stage-0 artifacts
         if: always()

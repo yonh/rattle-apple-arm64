@@ -180,7 +180,7 @@ jobs:
       - name: Install GNU build tools
         timeout-minutes: 20
         run: |
-          brew install bash coreutils gnu-sed findutils jq bc 2>&1 | tee "$ARTIFACTS/brew.log"
+          brew install bash coreutils gnu-sed findutils jq bc zstd 2>&1 | tee "$ARTIFACTS/brew.log"
           {
             echo /opt/homebrew/bin
             echo /opt/homebrew/opt/coreutils/libexec/gnubin
@@ -196,6 +196,21 @@ jobs:
             bc --version | head -1
             xxd -v 2>&1 | head -1
           } > "$ARTIFACTS/gnu-tools.log" 2>&1
+
+      - name: Seed the stage-0 compiler cache
+        run: |
+          # Entries are content-addressed, so a seed made anywhere applies here:
+          # the key covers the target, the compiler's inputs and every crate
+          # source, and the byte-level proof of the final executable still runs
+          # below. A stale seed only misses. Absence of the asset is fine.
+          url=https://github.com/yonh/rattle-apple-arm64/releases/download/stage0-cache-seed/stage0-cache-seed.tar.zst
+          if curl -fsSL --retry 2 --max-time 600 "$url" -o "$RUNNER_TEMP/seed.tar.zst"; then
+            mkdir -p rattle/build/stage0-cache
+            zstd -dc "$RUNNER_TEMP/seed.tar.zst" | tar -xf - -C rattle/build/stage0-cache
+            echo "seed entries: $(ls rattle/build/stage0-cache/macos 2>/dev/null | wc -l)"
+          else
+            echo "no cache seed release asset; compiling cold"
+          fi
 
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install nightly-2026-08-15 --profile minimal 2>&1 | tee "$ARTIFACTS/rustup.log"

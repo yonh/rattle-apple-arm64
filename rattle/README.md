@@ -39,7 +39,9 @@ The first build checks the logic and standard library, which takes about 5 minut
 
 ## Apple bootstrap
 
-The reference compiler can build thin arm64 Mach-O files for `macos`, `ios` and `ios-simulator`. On an Apple silicon Mac with Xcode and rustup, run these commands from this folder.
+[Stage 0](reference/stage0/README.md#apple-targets) compiles Rattle source to arm64 Mach-O with Rattle’s own linker. AnTT checks the [function contracts and file layout](compiler/backend/refinement/darwin/README.md#what-is-proved). The full runtime and process proofs are still open.
+
+The reference compiler can generate arm64 code for `macos`, `ios` and `ios-simulator`, which Xcode's assembler and linker wrap into a thin Mach-O file. AnTT then checks the instruction bytes in that file. On an Apple silicon Mac with Xcode and rustup, run these commands from this folder.
 
 ```sh
 (cd ../antt && cargo build --locked --release -p antt)
@@ -48,7 +50,7 @@ cat > build/hello.rt <<'PROGRAM'
 fn main() -> u8 {
     let bytes = b"Hello from Rattle!\n";
     let n = unsafe { core::darwin::write(1, &raw const bytes[0], 19) };
-    if n == 19 { 0 } else if n == -1 { 2 } else { 1 }
+    if n == 19 { 0 } else if n < 0 { 2 } else { 1 }
 }
 PROGRAM
 bootstrap/apple/build.sh macos build/hello.rt build/hello
@@ -92,7 +94,7 @@ Linux cannot run these binaries, but a system clang/lld that knows Mach-O can cr
 
 ### Proof scope
 
-[AnTT](bootstrap/apple/src/Lib.antt) checks that the selected `main` or exported symbols return results permitted by the MIR. For framed runtime calls it also checks the 96-byte stack frame, branches, import stubs, arguments and replies. [The exit proof](bootstrap/apple/src/Darwin.antt) gives a fair MIR run and carries over any separately proved postcondition.
+[AnTT](bootstrap/apple/src/Lib.antt) checks that the selected `main` or exported symbols return results permitted by the MIR. For framed runtime calls it also checks branches, arguments and replies. The prologue, epilogue and import stub are matched as fixed instruction words whose effects are assumed, not derived from an arm64 model. [The exit proof](bootstrap/apple/src/Darwin.antt) gives a fair MIR run that ends with the same exit byte.
 
 The proofs trust the reference front end, the script passing MIR and file words to [AnTT](../antt/README.md#trusted-base), and the loader mapping the checked bytes unchanged. Object-only checks also trust the linker. They assume 16 KiB pages, [Apple's arm64 ABI](https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms), a valid return address and no guarded control stack. Runtime calls need 96 writable bytes below the aligned stack pointer, disjoint from the image. They assume dyld binds the checked pointers without interposition and libSystem honors the calls. The checks exclude startup, signing, caller behavior, signals, `errno` and blocked calls.
 

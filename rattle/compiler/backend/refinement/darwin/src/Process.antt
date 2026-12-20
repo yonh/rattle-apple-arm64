@@ -5,43 +5,48 @@
 -- non-interposed `/usr/lib/libSystem.B.dylib` trampolines, and `darwin_calls`, with proved
 -- W^X preservation across all reachable states.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Prim.Native.String use String
 from RattleArm64.Decode use decode
 from RattleArm64.Memory use
     Arm64Memory, acquire_load, clrex_mem, dmb_ish, empty_arm64_memory, flush_unordered,
     is_empty_pending, load_exclusive, lse_cas, lse_rmw, plain_store, release_store, seen_by,
     store_exclusive_fail, store_exclusive_ok
-from RattleArm64.Step use Registers, Step, fetch_word
+from RattleArm64.Step use
+    Registers, Step, addr_of_mode, all_read, all_write, exclusive_result, fetch_word, pair_addr,
+    read_sp, read_xzr, store_value
 use RattleArm64.Syntax as A64
 from RattleArm64.Syntax use
-    Instr, atomic_cas, atomic_rmw, brk, clrex, dmb, load_acquire, load_store, load_store_pair,
-    load_store_simd, store_exclusive, store_m, store_release, trap, udf
+    Instr, atomic_cas, atomic_rmw, atomic_size_bytes, brk, clrex, dmb, load_acquire, load_store,
+    load_store_pair, load_store_simd, store_exclusive, store_m, store_release, trap, udf
 from RattleArm64.Words use read_le, trunc
 from RattleBehavior.Behavior use
     HangingCalls, Ledger, Snapshot, Status, crashed, deadlocked, exited, overflowed, panicked,
     running
 from RattleBehavior.Budget use Resource, mapped_bytes, new_threads, unmappings
-from RattleDarwin.SystemCalls use darwin_calls
+from RattleDarwin.Rows use DarwinRow
+from RattleDarwin.SystemCalls use darwin_row
 from RattleDarwinInputs.Inputs use Inputs, are_possible
 from RattleDarwinProcess.Behavior use darwin_bytes_for
 from RattleDarwinProcess.Dyld use
-    LibSysSym, LoadedMachO, PageProt, TrampolineTable, dyld_load_preserves_wx, is_valid_slide,
-    is_wx_prot, load_macho, main_registers, prot_none, prot_rw, slid_range, sym_abort, sym_error,
-    sym_exit, sym_main_return_exit, sym_mmap, sym_mprotect, sym_munmap, sym_os_sync_wait,
-    sym_os_sync_wait_deadline, sym_os_sync_wake_all, sym_os_sync_wake_any, sym_pthread_create,
-    sym_pthread_detach, sym_pthread_exit, sym_pthread_self, sym_sched_yield, sym_tlv_bootstrap,
-    sym_ulock_wait, sym_ulock_wait2, sym_ulock_wake
+    LibSysSym, LoadedMachO, PageProt, TrampolineTable, dyld_load_preserves_wx, imports_resolve,
+    is_valid_slide, is_wx_prot, load_macho, load_segments, main_registers, outside_got, prot_none,
+    prot_rw, prot_rx, slid_range, sym_abort, sym_error, sym_exit, sym_main_return_exit, sym_mmap,
+    sym_mprotect, sym_munmap, sym_os_sync_wait, sym_os_sync_wait_deadline, sym_os_sync_wait_timeout,
+    sym_os_sync_wake_all, sym_os_sync_wake_any, sym_pthread_create, sym_pthread_detach,
+    sym_pthread_exit, sym_pthread_self, sym_sched_yield, sym_tlv_bootstrap, sym_ulock_wait,
+    sym_ulock_wait2, sym_ulock_wake
 from RattleDarwinProcess.LibSystem use
     AbortCallEffect, ErrorCallEffect, ExitCallEffect, MmapOutcome, MprotectOutcome, MunmapEffect,
     PosixCallEffect, PthreadCreateOutcome, PthreadDetachEffect, PthreadExitEffect,
     PthreadSelfEffect, SchedYieldEffect, TlvCallEffect, UlockWaitOutcome, UlockWakeEffect,
-    can_call_libsystem, posix_key_of
+    can_call_libsystem, posix_key_of, prepare_call, valid_call_stack
 from RattleDarwinProcess.MachO use
-    Destination, MachOFile, align_up_16k, darwin_page_size, is_valid_executable
+    Destination, MachOFile, align_up_16k, byte_bound, darwin_page_size, is_valid_executable,
+    read_file_byte, word as file_word
 from RattleDenotation.Platform use
-    Event, Exchange, SystemCall, SystemRequest, calls_in, replied, requested, spawn_refused
-from RattleFunction.Processor use Cpu, Image, Rights, plain
+    Event, Exchange, OpenCall, calls_in, replied, requested, spawn_refused
+from RattleFunction.Processor use Cpu, Image, Rights, atomic, plain, updates
 from RattleLanguage.Bytes use Range, in_range, overlap, range
 from RattleLanguage.Options use is_some
 from RattleMemory.Memory use ThreadId
@@ -84,26 +89,32 @@ is_valid_launch dest f launch =
     let stack_base = launch.stack_top - stack_sz in
     let stack_r = range stack_base stack_sz in
     let guard_r = range (stack_base - darwin_page_size) darwin_page_size in
+    let errno = range launch.errno_addr 4 in
+    let outside_image = λ (r : Range).
+      not (overlap r (slid_range launch.slide f.text))
+      && not (overlap r (slid_range launch.slide f.data_const))
+      && not (overlap r (slid_range launch.slide f.data_seg))
+      && not (overlap r launch.table.island) in
     is_valid_executable dest f
+    && imports_resolve f.got
     && is_valid_slide f launch.table launch.slide
     && are_possible (inputs_of_launch launch)
     && ltb 0 launch.stack_size
+    && leb f.requested_stack stack_sz
     && leb (2 ^ 32 + darwin_page_size + stack_sz) launch.stack_top
     && leb launch.stack_top (2 ^ 47 - darwin_page_size)
     && eqb (launch.stack_top % darwin_page_size) 0
     && eqb (launch.sp_init % 16) 0
     && leb stack_base launch.sp_init
     && leb launch.sp_init launch.stack_top
-    && not (overlap stack_r (slid_range launch.slide f.text))
-    && not (overlap stack_r (slid_range launch.slide f.data_const))
-    && not (overlap stack_r (slid_range launch.slide f.data_seg))
-    && not (overlap stack_r launch.table.island)
-    && not (overlap guard_r (slid_range launch.slide f.text))
-    && not (overlap guard_r (slid_range launch.slide f.data_const))
-    && not (overlap guard_r (slid_range launch.slide f.data_seg))
-    && not (overlap guard_r launch.table.island)
+    && outside_image stack_r
+    && outside_image guard_r
+    && outside_image errno
+    && not (overlap errno stack_r)
+    && not (overlap errno guard_r)
     && eqb (launch.errno_addr % 4) 0
     && leb (2 ^ 32) launch.errno_addr
+    && leb (launch.errno_addr + 4) (2 ^ 47 - darwin_page_size)
 
 -- ## Per-thread tasks and process state
 
@@ -111,7 +122,7 @@ pub data DarwinTask : Type 0 where
   ready : Registers → DarwinTask
   blocked_ulock : (addr expected : ℕ) (has_timeout : Bool) (regs : Registers) → DarwinTask
   awaiting_posix :
-      (key : String) (req : SystemRequest) (errno_addr : ℕ) (regs : Registers) → DarwinTask
+      (spec : DarwinRow) (pending : OpenCall) (errno_addr : ℕ) (regs : Registers) → DarwinTask
   absent : DarwinTask
 
 pub record DarwinProcess : Type 0 where
@@ -219,93 +230,138 @@ is_exec_pc perms pc = all_below 4 λ i. (perms (pc + i)).executable && (perms (p
 abbrev pub fetch_exec_word : DarwinProcess → (pc : ℕ) → Option ℕ
 fetch_exec_word p pc = cond (is_exec_pc p.perms pc) (fetch_word (image_of_process p) pc) none
 
+-- Every file-backed instruction in __TEXT survives the slide, zero-fill
+-- and GOT binding. The stack, guard, errno and trampoline island stay out.
+mod _ (dest : Destination) (f : MachOFile) (launch : DarwinLaunch)
+    (valid : is_valid_launch dest f launch ≡ true) where
+  pub loaded_byte : (off : ℕ)
+      → off < f.text.filesize
+      → let addr = launch.slide + f.text.vmaddr + off in
+        let initial = init_process f launch in
+        (initial.mem.ram addr ≡ read_file_byte f.bytes off)
+        × (initial.perms addr ≡ prot_rx)
+        × (in_range (slid_range launch.slide f.text) addr ≡ true)
+        × (read_file_byte f.bytes off < 256)
+  loaded_byte off fits =
+      let addr = launch.slide + f.text.vmaddr + off in
+      let inside : in_range (slid_range launch.slide f.text) addr ≡ true =
+        grind_qf only (valid, fits) in
+      let preserved =
+        outside_got launch.table launch.slide f.data_const f.got (load_segments f launch.slide) addr
+          (grind_qf only valid) (grind_qf only (valid, inside)) in
+      let outside_dc : in_range (slid_range launch.slide f.data_const) addr ≡ false =
+        grind_qf only (valid, inside) in
+      let outside_ds : in_range (slid_range launch.slide f.data_seg) addr ≡ false =
+        grind_qf only (valid, inside) in
+      let mapped : load_segments f launch.slide addr ≡ read_file_byte f.bytes off =
+        grind_qf only (valid, fits, inside, outside_dc, outside_ds) in
+      (preserved ∙ mapped, grind_qf only (valid, inside), inside,
+        byte_bound f (grind_qf only valid) off)
+
+  pub zero_filled : (addr : ℕ)
+      → launch.slide + f.data_seg.vmaddr + f.data_seg.filesize ≤ addr
+      → addr < launch.slide + f.data_seg.vmaddr + f.data_seg.vmsize
+      → let initial = init_process f launch in
+        (initial.mem.ram addr ≡ 0) × (initial.perms addr ≡ prot_rw)
+  zero_filled addr low high =
+      let inside : in_range (slid_range launch.slide f.data_seg) addr ≡ true =
+        grind_qf only (low, high) in
+      let after_fixups =
+        outside_got launch.table launch.slide f.data_const f.got (load_segments f launch.slide) addr
+          (grind_qf only valid) (grind_qf only (valid, inside)) in
+      (after_fixups ∙ (grind_qf only (inside, low)), grind_qf only (valid, inside))
+
+  pub fetch_text_word : (off : ℕ)
+      → off % 4 ≡ 0
+      → off + 4 ≤ f.text.filesize
+      → let pc = launch.slide + f.text.vmaddr + off in
+        (launch.table.resolve pc ≡ none)
+        × (fetch_exec_word (init_process f launch) pc ≡ some (file_word f.bytes off))
+  fetch_text_word off aligned fits =
+      let pc = launch.slide + f.text.vmaddr + off in
+      let b0 = loaded_byte off (omega only fits) in
+      let b1 = loaded_byte (off + 1) (omega only fits) in
+      let b2 = loaded_byte (off + 2) (omega only fits) in
+      let b3 = loaded_byte (off + 3) (omega only fits) in
+      let al : pc % 4 ≡ 0 = grind_qf only (valid, aligned) in
+      (launch.table.outside_island pc (grind_qf only (valid, b0.2)),
+        grind_qf only (b0, b1, b2, b3, al))
+
+  pub fetch_entry :
+      let start = init_process f launch in
+      (launch.table.resolve start.loaded.entry_pc ≡ none)
+      × (fetch_exec_word start start.loaded.entry_pc ≡ some (file_word f.bytes f.entryoff))
+  fetch_entry = fetch_text_word f.entryoff (grind_qf only valid) (grind_qf only valid)
+
 -- ## Weak-memory coupling of an A64 instruction step to `Arm64Memory`
 
-abbrev pub is_plain_store_instr : Instr → Bool
-is_plain_store_instr (load_store _ store_m _ _ _) = true
-is_plain_store_instr (load_store_simd _ false _ _ _) = true
-is_plain_store_instr _ = false
+-- LSE reads and writes the same bytes in one step. Grant that range only
+-- when every byte has both permissions, even for a failing compare-and-swap.
+abbrev update_rights : (ℕ → PageProt) → Registers → A64.AtomicSize → ℕ → Rights
+update_rights perms regs sz rn =
+    let plain_access = rights_of_perms perms in
+    let addr = read_sp regs rn in
+    let size = atomic_size_bytes sz in
+    cond (all_read plain_access addr size && all_write plain_access addr size)
+      (atomic (updates (range addr size))) plain_access
 
-abbrev pub is_pair_store_instr : Instr → Bool
-is_pair_store_instr (load_store_pair _ false _ _ _ _ _ _ _) = true
-is_pair_store_instr _ = false
+abbrev pub instruction_rights : (ℕ → PageProt) → Registers → Instr → Rights
+instruction_rights perms regs (atomic_cas sz _ _ _ rn _) = update_rights perms regs sz rn
+instruction_rights perms regs (atomic_rmw sz _ _ _ _ rn _) = update_rights perms regs sz rn
+instruction_rights perms _ _ = rights_of_perms perms
 
-abbrev pub is_plain_nonstore_instr : Instr → Bool
-is_plain_nonstore_instr (load_store _ store_m _ _ _) = false
-is_plain_nonstore_instr (load_store_simd _ false _ _ _) = false
-is_plain_nonstore_instr (load_store_pair _ false _ _ _ _ _ _ _) = false
-is_plain_nonstore_instr (load_acquire _ _ _) = false
-is_plain_nonstore_instr (store_release _ _ _) = false
-is_plain_nonstore_instr (A64.load_exclusive _ _ _ _) = false
-is_plain_nonstore_instr (store_exclusive _ _ _ _ _) = false
-is_plain_nonstore_instr (clrex _) = false
-is_plain_nonstore_instr (atomic_cas _ _ _ _ _ _) = false
-is_plain_nonstore_instr (atomic_rmw _ _ _ _ _ _ _) = false
-is_plain_nonstore_instr (dmb _) = false
-is_plain_nonstore_instr (trap _ _) = false
-is_plain_nonstore_instr _ = true
-
--- Exact memory transition relation enforcing `Arm64Memory` rules for loads, stores, LL/SC, LSE,
--- `ldar`/`stlr`, and `dmb ish`.
-pub data MemStep (mem : Arm64Memory) (tid : ThreadId)
-    : Instr → Registers → Registers → Arm64Memory → Type 0 where
-  ms_plain : (instr : Instr) (before after : Registers)
-      → is_plain_nonstore_instr instr ≡ true
-      → MemStep mem tid instr before after mem
-  ms_plain_store : (instr : Instr) (before after : Registers) (addr size val : ℕ)
-      → is_plain_store_instr instr ≡ true
-      → MemStep mem tid instr before after (plain_store mem tid addr size val)
-  ms_pair_store : (instr : Instr) (before after : Registers) (addr1 addr2 size val1 val2 : ℕ)
-      → is_pair_store_instr instr ≡ true
-      → MemStep mem tid instr before after
-          (plain_store (plain_store mem tid addr1 size val1) tid addr2 size val2)
-  ms_acquire :
-      (sz : RattleArm64.Syntax.AtomicSize) (rn rt : ℕ) (before after : Registers)
-      (addr size val : ℕ)
-      → acquire_load mem tid addr size ≡ some val
-      → MemStep mem tid (load_acquire sz rn rt) before after mem
-  ms_release :
-      (sz : RattleArm64.Syntax.AtomicSize) (rn rt : ℕ) (before after : Registers)
-      (addr size val : ℕ) (next : Arm64Memory)
-      → release_store mem tid addr size val ≡ some next
-      → MemStep mem tid (store_release sz rn rt) before after next
-  ms_ldxr :
-      (sz : RattleArm64.Syntax.AtomicSize) (acq : Bool) (rn rt : ℕ) (before after : Registers)
-      (addr size val : ℕ) (next : Arm64Memory)
-      → load_exclusive mem tid acq addr size ≡ some (val, next)
-      → MemStep mem tid (A64.load_exclusive sz acq rn rt) before after next
-  ms_stxr_ok :
-      (sz : RattleArm64.Syntax.AtomicSize) (rel : Bool) (rs rn rt : ℕ) (before after : Registers)
-      (addr size val : ℕ) (next : Arm64Memory)
-      → store_exclusive_ok mem tid rel addr size val ≡ some next
-      → MemStep mem tid (store_exclusive sz rel rs rn rt) before after next
-  ms_stxr_fail :
-      (sz : RattleArm64.Syntax.AtomicSize) (rel : Bool) (rs rn rt : ℕ) (before after : Registers)
-      → MemStep mem tid
-          (store_exclusive sz rel rs rn rt)
-          before after
-          (store_exclusive_fail mem tid)
-  ms_clrex : (crm : ℕ) (before after : Registers)
-      → MemStep mem tid (clrex crm) before after (clrex_mem mem tid)
-  ms_cas :
-      (sz : RattleArm64.Syntax.AtomicSize) (acq rel : Bool) (rs rn rt : ℕ)
-      (before after : Registers) (addr size expected desired old : ℕ) (next : Arm64Memory)
-      → lse_cas mem tid acq rel addr size expected desired ≡ some (old, next)
-      → MemStep mem tid (atomic_cas sz acq rel rs rn rt) before after next
-  ms_rmw :
-      (sz : RattleArm64.Syntax.AtomicSize) (op : RattleArm64.Syntax.AtomicRmwOp) (acq rel : Bool)
-      (rs rn rt : ℕ) (before after : Registers) (addr size val old : ℕ) (next : Arm64Memory)
-      → lse_rmw mem tid op acq rel addr size val ≡ some (old, next)
-      → MemStep mem tid (atomic_rmw sz op acq rel rs rn rt) before after next
-  ms_dmb : (kind : RattleArm64.Syntax.BarrierKind) (before after : Registers) (next : Arm64Memory)
-      → dmb_ish mem tid ≡ some next
-      → MemStep mem tid (dmb kind) before after next
+-- The CPU step determines the registers. Its companion memory step uses
+-- the same operands before writeback, including when Rn is SP or Rt is ZR.
+mod _ (mem : Arm64Memory) (tid : ThreadId) where
+  abbrev pub MemStep : Instr → Registers → Registers → Arm64Memory → Type 0
+  MemStep (load_store sz store_m mode rn rt) r _ next =
+      let size = atomic_size_bytes sz in
+      next ≡ plain_store mem tid (addr_of_mode size mode r rn).0 size (store_value false size r rt)
+  MemStep (load_store_simd size false mode rn rt) r _ next =
+      next ≡ plain_store mem tid (addr_of_mode size mode r rn).0 size (store_value true size r rt)
+  MemStep (load_store_pair simd false _ size mode off rn rt rt2) r _ next =
+      let addr = (pair_addr size mode off r rn).0 in
+      let first = plain_store mem tid addr size (store_value simd size r rt) in
+      next ≡ plain_store first tid (trunc 64 (addr + size)) size (store_value simd size r rt2)
+  MemStep (load_acquire sz rn _) r _ next =
+      let addr = read_sp r rn in
+      let size = atomic_size_bytes sz in
+      (acquire_load mem tid addr size ≡ some (read_le size (seen_by mem tid) addr)) × (next ≡ mem)
+  MemStep (store_release sz rn rt) r _ next =
+      let size = atomic_size_bytes sz in
+      release_store mem tid (read_sp r rn) size (store_value false size r rt) ≡ some next
+  MemStep (A64.load_exclusive sz acq rn _) r _ next =
+      let addr = read_sp r rn in
+      let size = atomic_size_bytes sz in
+      load_exclusive mem tid acq addr size ≡ some (read_le size (seen_by mem tid) addr, next)
+  MemStep (store_exclusive sz rel rs rn rt) r after next =
+      let addr = read_sp r rn in
+      let size = atomic_size_bytes sz in
+      ((after ≡ exclusive_result r rs 0)
+        × (r.exclusive ≡ some (record { address = addr; size = size }))
+        × (store_exclusive_ok mem tid rel addr size (store_value false size r rt) ≡ some next))
+      ⊎ ((after ≡ exclusive_result r rs 1) × (next ≡ store_exclusive_fail mem tid))
+  MemStep (clrex _) _ _ next = next ≡ clrex_mem mem tid
+  MemStep (atomic_cas sz acq rel rs rn rt) r _ next =
+      let addr = read_sp r rn in
+      let size = atomic_size_bytes sz in
+      lse_cas mem tid acq rel addr size (read_xzr r rs) (read_xzr r rt)
+      ≡ some (read_le size (seen_by mem tid) addr, next)
+  MemStep (atomic_rmw sz op acq rel rs rn rt) r _ next =
+      let addr = read_sp r rn in
+      let size = atomic_size_bytes sz in
+      lse_rmw mem tid op acq rel addr size (read_xzr r rs)
+      ≡ some (read_le size (seen_by mem tid) addr, next)
+  MemStep (dmb _) _ _ next = dmb_ish mem tid ≡ some next
+  MemStep (trap _ _) _ _ _ = ⊥
+  MemStep _ _ _ next = next ≡ mem
 
 abbrev pub is_ulock_wait_sym : LibSysSym → Bool
 is_ulock_wait_sym sym_ulock_wait = true
 is_ulock_wait_sym sym_ulock_wait2 = true
 is_ulock_wait_sym sym_os_sync_wait = true
 is_ulock_wait_sym sym_os_sync_wait_deadline = true
+is_ulock_wait_sym sym_os_sync_wait_timeout = true
 is_ulock_wait_sym _ = false
 
 abbrev pub is_ulock_wake_sym : LibSysSym → Bool
@@ -322,6 +378,7 @@ is_exit_sym _ = false
 abbrev pub is_ulock_wait_has_timeout : LibSysSym → Bool
 is_ulock_wait_has_timeout sym_ulock_wait2 = true
 is_ulock_wait_has_timeout sym_os_sync_wait_deadline = true
+is_ulock_wait_has_timeout sym_os_sync_wait_timeout = true
 is_ulock_wait_has_timeout _ = false
 
 -- ## Single-step transition relation
@@ -338,7 +395,7 @@ pub data DarwinStep (p : DarwinProcess) : DarwinLabel → DarwinProcess → Type
       → decode word ≡ some instr
       → Step
           (image_of_process p)
-          (rights_of_perms p.perms)
+          (instruction_rights p.perms regs instr)
           (record { registers = regs; bytes = seen_by p.mem tid })
           after_cpu
       → MemStep p.mem tid instr regs after_cpu.registers next_mem
@@ -374,7 +431,7 @@ pub data DarwinStep (p : DarwinProcess) : DarwinLabel → DarwinProcess → Type
               × (word : ℕ) × (fetch_exec_word p regs.pc ≡ some word)
               × (decode word ≡ none))
           ⊎ ((sym : LibSysSym) × (p.loaded.table.resolve regs.pc ≡ some sym)
-              × (can_call_libsystem regs p.mem tid (p.envs tid).stack ≡ false)))
+              × (valid_call_stack regs (p.envs tid).stack ≡ false)))
       → DarwinStep p (advancing tid) (record p { ended = some crashed })
   -- `___error()`
   call_error : (tid : ThreadId) (before after : Registers)
@@ -562,33 +619,35 @@ pub data DarwinStep (p : DarwinProcess) : DarwinLabel → DarwinProcess → Type
       → can_call_libsystem before p.mem tid (p.envs tid).stack ≡ true
       → UlockWakeEffect addr before after
       → DarwinStep p (advancing tid) (record p { tasks = set_task tid (ready after) p.tasks })
-  -- POSIX syscall via `darwin_calls`: request step then reply step (`-1` + `*errno` on error).
+  -- The request snapshots the caller's bytes. Keep the same output buffers
+  -- until the reply even if a different thread runs in between.
   call_posix_request :
-      (tid : ThreadId) (sym : LibSysSym) (key : String) (row : SystemCall) (before : Registers)
-      (req : SystemRequest)
+      (tid : ThreadId) (sym : LibSysSym) (key : String) (spec : DarwinRow) (before : Registers)
+      (pending : OpenCall)
       → p.ended ≡ none
       → p.tasks tid ≡ ready before
       → p.loaded.table.resolve before.pc ≡ some sym
       → posix_key_of sym ≡ some key
-      → darwin_calls key ≡ some row
+      → darwin_row key ≡ some spec
       → can_call_libsystem before p.mem tid (p.envs tid).stack ≡ true
-      → row.accepts req.sent ≡ true
+      → prepare_call spec before (rights_of_perms p.perms) p.mem.ram ≡ some pending
       → DarwinStep p (advancing tid) (record p {
-        tasks = set_task tid (awaiting_posix key req (p.envs tid).errno_addr before) p.tasks;
-        trace = p.trace ++ [ requested tid req ];
+        tasks = set_task tid (awaiting_posix spec pending (p.envs tid).errno_addr before) p.tasks;
+        trace = p.trace ++ [ requested tid pending.request ];
       })
   call_posix_reply :
-      (tid : ThreadId) (key : String) (row : SystemCall) (req : SystemRequest) (errno_addr : ℕ)
-      (before after : Registers) (next_ram : ℕ → ℕ) (ex : Exchange) (events : List Event)
+      (tid : ThreadId) (spec : DarwinRow) (pending : OpenCall) (errno_addr : ℕ)
+      (before after : Registers) (next_mem : Arm64Memory) (ex : Exchange)
       → p.ended ≡ none
-      → p.tasks tid ≡ awaiting_posix key req errno_addr before
-      → darwin_calls key ≡ some row
-      → ex.request ≡ req
-      → row.allows p.trace ex ≡ true
-      → PosixCallEffect tid before after p.mem.ram next_ram errno_addr ex events
+      → p.tasks tid ≡ awaiting_posix spec pending errno_addr before
+      → ex.request ≡ pending.request
+      → pending.row.allows p.trace ex ≡ true
+      → PosixCallEffect spec pending.filled before after
+          (rights_of_perms p.perms)
+          p.mem next_mem errno_addr ex
       → DarwinStep p (advancing tid) (record p {
         tasks = set_task tid (ready after) p.tasks;
-        mem = record p.mem { ram = next_ram };
+        mem = next_mem;
         trace = p.trace ++ [ replied tid ex ];
       })
   -- Process exit (`_exit` or returning from `_main` into `sym_main_return_exit`).
@@ -647,8 +706,44 @@ is_task_stuck (blocked_ulock _ _ false _) = true
 is_task_stuck _ = false
 
 abbrev pub may_stay_darwin : HangingCalls → DarwinTask → Bool
-may_stay_darwin may_hang (awaiting_posix _ req _ _) = may_hang req.name req.arguments
+may_stay_darwin may_hang (awaiting_posix _ pending _ _) =
+    may_hang pending.request.name pending.request.arguments
 may_stay_darwin _ task = is_task_stuck task
+
+-- A runnable thread must have a non-faulting step of its own. An external
+-- kill or progress by a different thread cannot discharge this obligation.
+abbrev pub CanAdvance : DarwinProcess → ThreadId → Type 0
+CanAdvance p tid =
+    (next : DarwinProcess) × DarwinStep p (advancing tid) next × (next.ended ≡ some crashed → ⊥)
+
+abbrev pub DefinedAt : DarwinProcess → Type 0
+DefinedAt p =
+    p.ended ≡ none
+    → (tid : ThreadId) → is_task_stuck (p.tasks tid) ≡ false
+    → is_empty_pending (p.mem.pending_stores tid) ≡ true
+    → CanAdvance p tid
+
+abbrev pub Defined : DarwinProcess → Type 0
+Defined start = (now : DarwinProcess) → Reachable start now → DefinedAt now
+
+-- Barriers and release stores can wait for earlier stores. When the buffer
+-- isn't empty its oldest store can always propagate, regardless of overlap.
+pub progress : {p : DarwinProcess}
+    → DefinedAt p
+    → p.ended ≡ none
+    → (tid : ThreadId) → is_task_stuck (p.tasks tid) ≡ false
+    → CanAdvance p tid ⊎ ((next : DarwinProcess) × DarwinStep p (flushing tid) next)
+progress {p} defined live tid active = go (p.mem.pending_stores tid) refl
+  where
+    go : (stores : List RattleArm64.Memory.PendingStore)
+        → p.mem.pending_stores tid ≡ stores
+        → CanAdvance p tid ⊎ ((next : DarwinProcess) × DarwinStep p (flushing tid) next)
+    go [] empty = std.Logic.inl (defined live tid active (rw empty))
+    go (_ ∷ _) pending =
+        let found : std.Option.IsSome (flush_unordered p.mem tid 0) = rw pending tt in
+        std.Logic.inr (_,
+          flush_store tid 0 _ live
+            (sym (std.Option.some-get {o = flush_unordered p.mem tid 0} found)))
 
 pub record DarwinFairRun (may_hang : HangingCalls) {start : DarwinProcess} (run : DarwinRun start)
     : Type 0 where
@@ -745,7 +840,7 @@ step_preserves_wx (call_ulock_wait_sleep _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (wake_ulock_woken _ _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_ulock_wake _ _ _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_posix_request _ _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
-step_preserves_wx (call_posix_reply _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
+step_preserves_wx (call_posix_reply _ _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_exit _ _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_abort _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (external_kill _) wx = wx
@@ -789,7 +884,7 @@ step_keeps_unkilled (call_ulock_wait_sleep _ _ _ _ _ e _ _ _ _ _ _) ih _ = ih e
 step_keeps_unkilled (wake_ulock_woken _ _ _ _ _ _ _ e _ _) ih _ = ih e
 step_keeps_unkilled (call_ulock_wake _ _ _ _ _ e _ _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_posix_request _ _ _ _ _ _ e _ _ _ _ _ _) ih _ = ih e
-step_keeps_unkilled (call_posix_reply _ _ _ _ _ _ _ _ _ _ e _ _ _ _ _) ih _ = ih e
+step_keeps_unkilled (call_posix_reply _ _ _ _ _ _ _ _ e _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_exit _ _ _ _ e _ _ _ _ _) _ never = absurd (cc only never)
 step_keeps_unkilled (call_abort _ _ e _ _ _ _) _ never = absurd (cc only never)
 step_keeps_unkilled (external_kill _) _ never = absurd (cc only never)

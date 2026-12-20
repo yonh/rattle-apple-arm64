@@ -72,6 +72,13 @@ def common_fingerprint(antt):
         h.update(name.encode() + b"=" + value.encode() + b"\0")
         if value and Path(value).is_file():
             update_file_contents(h, Path(value))
+    # The theorem templates are assembly-time inputs only: assemble.sh copies
+    # them into the work directory once the pieces exist, and no crate's
+    # compilation reads them. Editing them must not invalidate entries, so
+    # they are left out of the key. Soundness does not rest on this choice:
+    # the final executable's byte-level proof runs on every use, and a wrong
+    # carry-over fails there rather than silently.
+    proof_templates = {"bootstrap/Compiled.antt", "bootstrap/arm64/Compiled.antt"}
     for name in COMMON_INPUTS:
         root = RATTLE / name
         for base, dirs, files in os.walk(root, followlinks=True):
@@ -81,7 +88,8 @@ def common_fingerprint(antt):
             dirs[:] = sorted(d for d in dirs if d != "__pycache__")
             for file in sorted(files):
                 path = Path(base) / file
-                if path.is_file() and not file.endswith(".pyc"):
+                rel = path.relative_to(RATTLE).as_posix()
+                if path.is_file() and not file.endswith(".pyc") and rel not in proof_templates:
                     update_file(h, RATTLE, path)
     return h.hexdigest()
 

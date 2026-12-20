@@ -145,3 +145,124 @@ jobs:
           name: apple-arm64-validation
           path: artifacts/
           if-no-files-found: warn
+
+  stage0-arm64:
+    name: macOS arm64 stage-0 driver check
+    runs-on: macos-15
+    timeout-minutes: 360
+    env:
+      ARTIFACTS: ${{ github.workspace }}/artifacts-stage0
+      ANTT: ${{ github.workspace }}/antt/target/release/antt
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Record host environment
+        run: |
+          mkdir -p "$ARTIFACTS"
+          {
+            uname -a
+            sw_vers
+            xcodebuild -version
+            xcrun --sdk macosx --show-sdk-version
+            clang --version | head -1
+            rustc --version || true
+            rustup --version || true
+          } 2>&1 | tee "$ARTIFACTS/environment.log"
+
+      - name: Install GNU build tools
+        timeout-minutes: 20
+        run: |
+          brew install bash coreutils gnu-sed findutils jq bc 2>&1 | tee "$ARTIFACTS/brew.log"
+          {
+            echo /opt/homebrew/bin
+            echo /opt/homebrew/opt/coreutils/libexec/gnubin
+            echo /opt/homebrew/opt/gnu-sed/libexec/gnubin
+            echo /opt/homebrew/opt/findutils/libexec/gnubin
+          } >> "$GITHUB_PATH"
+          {
+            /opt/homebrew/bin/bash --version | head -1
+            /opt/homebrew/opt/coreutils/libexec/gnubin/realpath --version | head -1
+            /opt/homebrew/opt/gnu-sed/libexec/gnubin/sed --version | head -1
+            /opt/homebrew/opt/findutils/libexec/gnubin/find --version | head -1
+            jq --version
+            bc --version | head -1
+            xxd -v 2>&1 | head -1
+          } > "$ARTIFACTS/gnu-tools.log" 2>&1
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install nightly-2026-08-15 --profile minimal 2>&1 | tee "$ARTIFACTS/rustup.log"
+
+      - name: Cache AnTT build
+        uses: actions/cache@v4
+        with:
+          path: antt/target
+          key: macos-arm64-antt-${{ hashFiles('antt/Cargo.lock', 'antt/rust-toolchain.toml') }}
+          restore-keys: macos-arm64-antt-
+          save-always: true
+
+      - name: Build AnTT
+        timeout-minutes: 90
+        env:
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 4
+          CARGO_PROFILE_RELEASE_LTO: thin
+        run: |
+          cd antt
+          cargo build --locked --release -p antt 2>&1 | tee "$ARTIFACTS/antt-build.log"
+
+      - name: Generate compiler mounts
+        timeout-minutes: 30
+        run: |
+          cd rattle
+          bash bootstrap/mounts/generate.sh > "$ARTIFACTS/mounts.log" 2>&1
+
+      - name: Run arm64 stage-0 smoke proofs
+        timeout-minutes: 150
+        run: |
+          cd rattle
+          bootstrap/arm64/smoke.sh > "$ARTIFACTS/arm64-smoke.log" 2>&1
+          grep -F 'smoke: ARM64_STAGE0_OK' "$ARTIFACTS/arm64-smoke.log"
+
+      - name: Build and run a stage-0 macOS executable
+        timeout-minutes: 180
+        run: |
+          cd rattle
+          rm -rf build/stage0-ci-example "$RUNNER_TEMP/stage0-work"
+          mkdir -p build/stage0-ci-example
+          cat > build/stage0-ci-example/main.rt <<'PROGRAM'
+          fn plus(x: u8) -> u8 { x + 3 }
+          fn main() -> u8 { plus(34) }
+          PROGRAM
+          printf 'core ../../bootstrap/apple/core.rt\napp main.rt core\n' > build/stage0-ci-example/crates
+          set +e
+          WORK="$RUNNER_TEMP/stage0-work" JOBS=2 JOB_MEMORY=2 \
+            reference/stage0/stage0.sh --unproved --target macos \
+            build/stage0-ci-example/crates "$ARTIFACTS/stage0-plus" \
+            > "$ARTIFACTS/stage0-driver.log" 2>&1
+          rc=$?
+          set -e
+          echo "$rc" > "$ARTIFACTS/stage0-driver.exitcode"
+          work="$RUNNER_TEMP/stage0-work/macos"
+          for f in proof.log target.log image.log skipped uncompiled stubs; do
+            if [ -f "$work/$f" ]; then cp "$work/$f" "$ARTIFACTS/stage0-$f"; fi
+          done
+          tail -200 "$ARTIFACTS/stage0-driver.log"
+          test "$rc" -eq 0
+          set +e
+          "$ARTIFACTS/stage0-plus" > "$ARTIFACTS/stage0-plus.stdout" 2> "$ARTIFACTS/stage0-plus.stderr"
+          run_rc=$?
+          set -e
+          echo "$run_rc" > "$ARTIFACTS/stage0-plus.exitcode"
+          {
+            file "$ARTIFACTS/stage0-plus"
+            otool -hv "$ARTIFACTS/stage0-plus"
+            codesign --verify --strict --verbose=2 "$ARTIFACTS/stage0-plus"
+          } > "$ARTIFACTS/stage0-plus-macho.log" 2>&1
+          test "$run_rc" -eq 37
+
+      - name: Upload stage-0 artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apple-arm64-stage0-validation
+          path: artifacts-stage0/
+          if-no-files-found: warn

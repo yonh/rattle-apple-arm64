@@ -55,7 +55,12 @@ def common_fingerprint(antt):
         version = subprocess.check_output([antt, "--version"], text=True).strip()
     except Exception as error:
         raise SystemExit(f"stage0 cache: cannot run {antt}: {error}")
-    h.update(b"antt\0" + version.encode() + b"\0")
+    # Keep only the source stamp: evaluation semantics come from the sources,
+    # which COMMON_INPUTS also hashes directly. The linker build id differs
+    # between platforms, and entries are meant to move across machines; the
+    # final executable's byte-level proof still runs on every use.
+    stamp = re.search(r"src-[0-9a-f]+", version)
+    h.update(b"antt\0" + (stamp.group(0) if stamp else version).encode() + b"\0")
     for name in LIMIT_VARS:
         h.update(name.encode() + b"=" + os.environ.get(name, "").encode() + b"\0")
     for name in ("SKIPPED", "UNCOMPILED"):

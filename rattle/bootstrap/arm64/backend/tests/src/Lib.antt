@@ -3,7 +3,7 @@
 
 -- Formal and executable smoke tests for `RattleMiniArm64`.
 
-from Prim.Native.Nat use bit_or-bitwise, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌^◌
 from Prim.Native.String use String
 from Rattle.base.specs.Item use item_id
 from Rattle.link.types use Bss, Data, Rodata, Text, ThreadLocals
@@ -12,21 +12,19 @@ from Rattle.object.specs.Object use Definition, symbol_of
 from Rattle.object.types use
     MapPages, Overflow, Panic, RemapPages, Spawn, Start, UnmapPages, Wait, Wake,
     symbol-Runtime as Runtime, symbol-Symbol as Symbol
-from RattleArm64.Decode use decode
-from RattleArm64.Step use Registers, Step as A64Step, advance, read_xzr, write_xzr
-from RattleArm64.Syntax use logical_shift, op_orr
-from RattleArm64.Words use lsl, read_le
+from RattleArm64.Step use write_xzr
+from RattleArm64.Words use read_le
 from RattleBehavior.Behavior use exited, overflowed
 from RattleBehavior.Budget use mapped_bytes, unmappings
 from RattleDarwin.Rows use DarwinRow, darwin_rows, pointer_r, wide_r, zero_r
 from RattleDarwin.SystemCalls use darwin_calls, same_name
-from RattleDarwinProcess.Dyld use imports_resolve, main_registers
+from RattleDarwinProcess.Dyld use imports_resolve
 from RattleDarwinProcess.MachO use
     Destination, HasNoWritableCode, MachOFile, darwin_page_size, device, is_valid_executable, mac,
-    matches_executable_bytes, simulator, word
+    matches_executable_bytes, simulator
 from RattleDarwinProcess.Process use
-    DarwinLaunch, DarwinProcess, DarwinStep, Reachable, absent, advancing, fetch_exec_word,
-    fetch_text_word, init_process, is_valid_launch, ready, set_task, stays, step_then
+    DarwinLaunch, DarwinProcess, DarwinStep, Reachable, absent, advancing, init_process, ready,
+    set_task
 from RattleDarwinProcessTests use
     Reached, answer_call, run_main, runtime_call, test_launch, test_page
 from RattleDenotation.Program use Program
@@ -75,7 +73,7 @@ from native.List use length, replicate, set, take
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
-from std.Path use fun_ext, refl, subst, sym, ◌≡◌
+from std.Path use refl, ◌≡◌
 
 -- ---- Imports
 
@@ -549,81 +547,10 @@ smoke_image dest layout chunks =
     macho_file_from dest (record smoke_sizes { text = layout.0 }) smoke_wanted layout.1
       (bytes_from_pieces chunks)
 
--- The first three instructions of Runtime.start_code save argc, argv and
--- envp in X19..X21 before the relocation loop clobbers the argument registers.
-abbrev save_arg : (index : ℕ) → Registers → Registers
-save_arg index r = advance (write_xzr true (19 + index) (read_xzr r index) r)
-
-mod _ (file : MachOFile) (launch : DarwinLaunch) where
-  abbrev initial : Registers
-  initial =
-      main_registers (init_process file launch).loaded (length launch.args) launch.argv_addr
-        launch.envp_addr launch.sp_init
-
-  abbrev at_regs : Registers → DarwinProcess
-  at_regs r = record (init_process file launch) { tasks = set_task 0 (ready r) λ _. absent }
-
-  abbrev pub after_args : DarwinProcess
-  after_args = at_regs (save_arg 2 (save_arg 1 (save_arg 0 initial)))
-
-  mod _ (dest : Destination) (valid : is_valid_launch dest file launch ≡ true) where
-    save_step : (r : Registers) (index offset opcode : ℕ)
-        → r.pc ≡ launch.slide + file.text.vmaddr + offset
-        → offset % 4 ≡ 0
-        → offset + 4 ≤ file.text.filesize
-        → word file.bytes offset ≡ opcode
-        → decode opcode ≡ some (logical_shift true op_orr false lsl index 0 31 (19 + index))
-        → DarwinStep (at_regs r) (advancing 0) (at_regs (save_arg index r))
-    save_step r index offset opcode pc aligned fits bytes decoded =
-        let start = at_regs r in
-        let (outside, fetched) = fetch_text_word dest file launch valid offset aligned fits in
-        let fetch : fetch_exec_word start r.pc ≡ some opcode = rw (pc, sym bytes) fetched in
-        let instr = logical_shift true op_orr false lsl index 0 31 (19 + index) in
-        let after = save_arg index r in
-        let same : set_task 0 (ready after) start.tasks ≡ (at_regs after).tasks =
-          fun_ext λ tid. grind_qf in
-        subst (λ tasks. DarwinStep start (advancing 0) (record start { tasks = tasks })) same
-          (DarwinStep.exec_user 0 r opcode instr
-            (record { registers = after; bytes = start.mem.ram }) start.mem refl refl
-            (rw pc outside) fetch decoded
-            (A64Step.retires opcode instr (grind_qf only fetch) decoded
-              (grind_qf only (bit_or-bitwise 0 (read_xzr r index))))
-            refl)
-
-pub save_arguments : (dest : Destination) (file : MachOFile)
-    → file.entryoff + 12 ≤ file.text.filesize
-    → word file.bytes file.entryoff ≡ 0xaa0003f3
-    → word file.bytes (file.entryoff + 4) ≡ 0xaa0103f4
-    → word file.bytes (file.entryoff + 8) ≡ 0xaa0203f5
-    → (launch : DarwinLaunch) → is_valid_launch dest file launch ≡ true
-    → Reachable (init_process file launch) (after_args file launch)
-save_arguments dest file fits first second third launch valid =
-    let r = initial file launch in
-    let r1 = save_arg 0 r in
-    let r2 = save_arg 1 r1 in
-    let entry = file.entryoff in
-    let step0 =
-      save_step file launch dest valid r 0 entry _ refl (grind_qf only valid) (omega only fits)
-        first refl in
-    let step1 =
-      save_step file launch dest valid r1 1 (entry + 4) _ (grind_qf only (valid, fits))
-        (grind_qf only valid) (omega only fits) second refl in
-    let step2 =
-      save_step file launch dest valid r2 2 (entry + 8) _ (grind_qf only (valid, fits))
-        (grind_qf only valid) (omega only fits) third refl in
-    step_then step0 (step_then step1 (step_then step2 stays))
-
 -- Compare runs at the same relocated addresses, including the pointer
 -- passed to write. MIR chooses its own internal heap and TLS addresses.
 abbrev base_launch : DarwinLaunch
-base_launch = record test_launch {
-  stack_size = main_stack_size;
-  slide = 0x40000;
-  -- The zero-filled stack holds two empty, null-terminated arrays.
-  argv_addr = test_launch.stack_top - 16;
-  envp_addr = test_launch.stack_top - 8;
-  sp_init = test_launch.stack_top - 16;
-}
+base_launch = record test_launch { stack_size = main_stack_size; slide = 0x40000 }
 
 abbrev smoke_places : MachOFile → Placement apple_arm64
 smoke_places file =
@@ -659,33 +586,64 @@ pub record Overflowed (start : DarwinProcess) (path : Reached start) : Type 0 wh
   pub no_calls : path.0.trace ≡ start.trace
   pub trapped : DarwinStep path.0 (advancing 0) (record path.0 { ended = some overflowed })
 
-abbrev prepared : (file : MachOFile) (address : ℕ) → DarwinProcess → Bool
-prepared file address p =
+pub data Scenario : Type 0 where
+  success short_write closed_stdout other_fd interrupted_dup valid_dup : Scenario
+
+-- Include an empty argument and multiple environment strings so neither
+-- the first nor the last nonzero pointer alone determines every bound.
+abbrev pub smoke_launch : Scenario → DarwinLaunch
+smoke_launch scenario =
+    let (has_args, has_env) = elim scenario as (λ _. Bool × Bool) [
+      | success ↦ (true, true)
+      | short_write ↦ (true, false)
+      | closed_stdout ↦ (false, true)
+      | _ ↦ (false, false)
+    ] in
+    let args : List (List ℕ) = cond has_args [ [ 65 ], [] ] [] in
+    let env : List (List ℕ) = cond has_env [ [ 75, 61, 66 ], [ 88, 61 ] ] [] in
+    let strings = base_launch.stack_top - 64 in
+    let past = base_launch.stack_top - 80 in
+    let envp = past - 8 * (length env + 1) in
+    record base_launch {
+      args = args;
+      env = env;
+      strings_addr = strings;
+      envp_addr = envp;
+      argv_addr = envp - 8 * (length args + 1);
+      sp_init = base_launch.stack_top - 128;
+      open_fds = λ fd. elim scenario [
+        | closed_stdout ↦ eqb fd 0 || eqb fd 2
+        | other_fd ↦ ltb fd 3 || eqb fd 100
+        | valid_dup ↦ ltb fd 3 || eqb fd 9999
+        | _ ↦ ltb fd 3
+      ];
+    }
+
+abbrev prepared : (scenario : Scenario) (file : MachOFile) (address : ℕ) → DarwinProcess → Bool
+prepared scenario file address p =
+    let launch = smoke_launch scenario in
+    let past = launch.envp_addr + 8 * (length launch.env + 1) in
+    let first : ℕ = elim launch.args [
+      | [] ↦ elim launch.env [ [] ↦ past | _ ↦ launch.strings_addr ]
+      | _ ↦ launch.strings_addr
+    ] in
+    let middle = first + elim launch.args [ [] ↦ 0 | _ ↦ 3 ] in
+    let end = middle + elim launch.env [ [] ↦ 0 | _ ↦ 7 ] in
     let base = base_launch.slide + file.text.vmaddr in
     let bounds = base_launch.slide + file.data_seg.vmaddr + file.data_seg.filesize in
     let static = (smoke_places file).of_static in
     at_main address p
     && eqb (read_le 8 p.mem.ram (static msg_ptr_static.id)) (static msg_static.id)
-    && eqb (read_le 8 p.mem.ram (bounds + 24)) base_launch.argv_addr
-    && eqb (read_le 8 p.mem.ram (bounds + 32)) base_launch.envp_addr
-    && eqb (read_le 8 p.mem.ram (bounds + 40)) base_launch.envp_addr
+    && eqb (read_le 8 p.mem.ram bounds) first
+    && eqb (read_le 8 p.mem.ram (bounds + 8)) middle
+    && eqb (read_le 8 p.mem.ram (bounds + 16)) end
+    && eqb (read_le 8 p.mem.ram (bounds + 24)) launch.argv_addr
+    && eqb (read_le 8 p.mem.ram (bounds + 32)) launch.envp_addr
+    && eqb (read_le 8 p.mem.ram (bounds + 40)) past
     && elim (p.tasks 0) [
       | ready r ↦ eqb (r.x 22) base && eqb (r.x 27) (r.sp - stack_size) && eqb (r.x 28) 0
       | _ ↦ false
     ]
-
-pub data Scenario : Type 0 where
-  success short_write closed_stdout other_fd interrupted_dup valid_dup : Scenario
-
-abbrev pub smoke_launch : Scenario → DarwinLaunch
-smoke_launch scenario = record base_launch {
-  open_fds = λ fd. elim scenario [
-    | closed_stdout ↦ eqb fd 0 || eqb fd 2
-    | other_fd ↦ ltb fd 3 || eqb fd 100
-    | valid_dup ↦ ltb fd 3 || eqb fd 9999
-    | _ ↦ ltb fd 3
-  ];
-}
 
 abbrev status : Scenario → ℕ
 status success = 42
@@ -757,7 +715,7 @@ mod _ (file : MachOFile) (main_offset : ℕ) where
     pub record MatchesMIR : Type 0 where
       pub entered : DarwinProcess
       pub initialized : Reachable (init_process file (smoke_launch scenario)) entered
-      pub relocated : prepared file address entered ≡ true
+      pub relocated : prepared scenario file address entered ≡ true
       pub last : DarwinProcess
       pub execution : Reachable entered last
       pub exit_status : last.ended ≡ some (exited (status scenario))
@@ -766,7 +724,7 @@ mod _ (file : MachOFile) (main_offset : ℕ) where
 
     pub match_run :
         (entry : Reached (init_process file (smoke_launch scenario))) (path : Reached entry.0)
-        → prepared file address entry.0 ≡ true
+        → prepared scenario file address entry.0 ≡ true
         → path.0.ended ≡ some (exited (status scenario))
         → observed scenario path.0 ≡ true
         → ending_with smoke_program

@@ -66,15 +66,16 @@ check_image() {
   cat > "$work/src/$module.antt" <<SOURCE
 from Prim.Native.Nat use ℕ, ◌+◌
 from RattleDarwinProcess.MachO use $dest, MachOFile, darwin_page_size, matches_executable_bytes
-from RattleDarwinProcess.Process use DarwinLaunch, DarwinProcess, DarwinStep, Reachable, image_of_process, init_process, is_valid_launch
+from RattleDarwinProcess.Process use DarwinLaunch, DarwinProcess, DarwinStep, Reachable, image_of_process, init_process, is_valid_launch, with_inputs
 from RattleDarwinProcessTests use Reached, run_calls, test_table
 from RattleLanguage.Proofs.Options use All
 from RattleMini.Code use Code, bytes_before, is_valid
-from RattleMiniArm64.Linker use bytes_from_words
-from RattleMiniArm64.MachO use linkedit_layout
+from RattleMiniArm64.Linker use bytes_from_pieces, bytes_from_words
+from RattleMiniArm64.MachO use linkedit_layout, payload
 from RattleMiniArm64Proof.Placed use AtArm64, loaded_functions
+from RattleMiniArm64Proof.Startup use after_args, save_arguments
 from RattleMiniArm64Tests use
-    MatchesMIR, Overflowed, constrained_stack, run_guard, actions, after_args, startup, interrupted_dup, match_run, other_fd, save_arguments,
+    MatchesMIR, Overflowed, constrained_stack, run_guard, actions, startup, interrupted_dup, match_run, other_fd,
     short_write, closed_stdout, valid_dup, smoke_image, smoke_launch, success
 from native.List use drop, replicate, take
 from std.Bool use false, true
@@ -92,6 +93,11 @@ $rows
 
 pub same_text : take layout.0 (drop darwin_page_size file.bytes) ≡ bytes_from_words (get ($text_words) tt)
 same_text = refl
+
+pub same_payload : payload file.linkedit.fileoff file.bytes ≡ payload file.linkedit.fileoff (bytes_from_pieces [
+$expected
+])
+same_payload = refl
 
 abbrev functions : List (ℕ × Code)
 functions = get ($bodies) tt
@@ -114,15 +120,15 @@ unfolding test_table matches_executable_bytes linkedit_layout replicate Rattle.b
 launch_$scenario = refl
 
 abbrev entry_$scenario : Reached (init_process file (smoke_launch $scenario))
-unfolding test_table linkedit_layout replicate Rattle.base.specs.Item.child_id
+unfolding test_table with_inputs linkedit_layout replicate Rattle.base.specs.Item.child_id
 entry_$scenario = get (startup file layout.2 $scenario) tt
 
 abbrev path_$scenario : Reached entry_$scenario.0
-unfolding test_table linkedit_layout replicate Rattle.base.specs.Item.child_id
+unfolding test_table with_inputs linkedit_layout replicate Rattle.base.specs.Item.child_id
 path_$scenario = get (run_calls (actions $scenario) entry_$scenario.0) tt
 
 pub run_$scenario : MatchesMIR file layout.2 $scenario
-unfolding test_table linkedit_layout replicate Rattle.base.specs.Item.child_id
+unfolding test_table with_inputs linkedit_layout replicate Rattle.base.specs.Item.child_id
 run_$scenario = match_run file layout.2 $scenario entry_$scenario path_$scenario refl refl refl refl
 SOURCE
   done
@@ -133,11 +139,11 @@ abbrev stack_$wrap : DarwinProcess
 stack_$wrap = constrained_stack $wrap entry_success.0
 
 abbrev guard_$wrap : Reached stack_$wrap
-unfolding test_table linkedit_layout replicate Rattle.base.specs.Item.child_id
+unfolding test_table with_inputs linkedit_layout replicate Rattle.base.specs.Item.child_id
 guard_$wrap = get (run_guard layout.3 stack_$wrap) tt
 
 overflow_$wrap : Overflowed stack_$wrap guard_$wrap
-unfolding test_table linkedit_layout replicate Rattle.base.specs.Item.child_id
+unfolding test_table with_inputs linkedit_layout replicate Rattle.base.specs.Item.child_id
 overflow_$wrap = record {
   no_writes = refl;
   no_calls = refl;
@@ -152,11 +158,6 @@ bodies=$(smoke_value Bodies 'Option (List (ℕ × RattleMini.Code.Code))' smoke_
 # The smoke fixture has one text batch, immediately after the header.
 text_words=$(smoke_value TextWords 'Option (List ℕ)' "smoke_piece $dest 1")
 layout=$(smoke_value Layout 'Option (ℕ × ℕ × ℕ × ℕ)' smoke_layout)
-if "$check_only"; then
-  check_image Image "$2"
-  exit 0
-fi
-
 count=$(smoke_value Count 'ℕ' smoke_piece_count)
 : > "$work/words"
 for ((index = 0; index < count; index++)); do
@@ -172,6 +173,12 @@ for ((index = 0; index < count; index++)); do
   esac
   grep -oE '[0-9]+' <<< "${piece#std.Option.some}" >> "$work/words"
 done
+
+expected=$(word_rows < "$work/words")
+if "$check_only"; then
+  check_image Image "$2"
+  exit 0
+fi
 
 # Each word is 8 bytes, least significant first.
 { echo 'obase=16'; cat "$work/words"; } | bc \

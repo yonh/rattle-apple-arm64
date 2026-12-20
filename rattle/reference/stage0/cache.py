@@ -39,6 +39,10 @@ LIMIT_VARS = [
 def update_file(hasher, root, path):
     rel = path.relative_to(root).as_posix()
     hasher.update(rel.encode() + b"\0")
+    update_file_contents(hasher, path)
+
+
+def update_file_contents(hasher, path):
     with path.open("rb") as data:
         for block in iter(lambda: data.read(1024 * 1024), b""):
             hasher.update(block)
@@ -54,6 +58,11 @@ def common_fingerprint(antt):
     h.update(b"antt\0" + version.encode() + b"\0")
     for name in LIMIT_VARS:
         h.update(name.encode() + b"=" + os.environ.get(name, "").encode() + b"\0")
+    for name in ("SKIPPED", "UNCOMPILED"):
+        value = os.environ.get(name, "")
+        h.update(name.encode() + b"=" + value.encode() + b"\0")
+        if value and Path(value).is_file():
+            update_file_contents(h, Path(value))
     for name in COMMON_INPUTS:
         root = RATTLE / name
         for base, dirs, files in os.walk(root, followlinks=True):

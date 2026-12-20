@@ -56,7 +56,7 @@ def common_fingerprint(antt):
         h.update(name.encode() + b"=" + os.environ.get(name, "").encode() + b"\0")
     for name in COMMON_INPUTS:
         root = RATTLE / name
-        for base, dirs, files in os.walk(root):
+        for base, dirs, files in os.walk(root, followlinks=True):
             dirs.sort()
             for file in sorted(files):
                 path = Path(base) / file

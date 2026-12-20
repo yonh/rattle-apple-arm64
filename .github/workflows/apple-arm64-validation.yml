@@ -372,6 +372,7 @@ jobs:
             if [ -f "$work/signed" ] && grep -q covers_bodies "$ARTIFACTS/stage0-bump-image.log" 2>/dev/null; then
               echo "proof gap: image proof rejected at covers_bodies (upstream supports_body coverage); validating behavior"
               cp "$work/signed" "$ARTIFACTS/stage0-bump-box"
+              chmod +x "$ARTIFACTS/stage0-bump-box"
               echo gap > "$ARTIFACTS/stage0-bump.proof"
             else
               test "$rc" -eq 0
@@ -429,6 +430,7 @@ jobs:
             if [ -f "$work/signed" ] && grep -q covers_bodies "$ARTIFACTS/stage0-heap-image.log" 2>/dev/null; then
               echo "proof gap: image proof rejected at covers_bodies (upstream supports_body coverage); validating behavior"
               cp "$work/signed" "$ARTIFACTS/stage0-heap-box"
+              chmod +x "$ARTIFACTS/stage0-heap-box"
               echo gap > "$ARTIFACTS/stage0-heap.proof"
             else
               test "$rc" -eq 0
@@ -487,6 +489,7 @@ jobs:
             if [ -f "$work/signed" ] && grep -q covers_bodies "$ARTIFACTS/stage0-cat-image.log" 2>/dev/null; then
               echo "proof gap: image proof rejected at covers_bodies (upstream supports_body coverage); validating behavior"
               cp "$work/signed" "$ARTIFACTS/stage0-cat"
+              chmod +x "$ARTIFACTS/stage0-cat"
               echo gap > "$ARTIFACTS/stage0-cat.proof"
             else
               test "$rc" -eq 0
@@ -547,6 +550,7 @@ jobs:
             if [ -f "$work/signed" ] && grep -q covers_bodies "$ARTIFACTS/stage0-head-image.log" 2>/dev/null; then
               echo "proof gap: image proof rejected at covers_bodies (upstream supports_body coverage); validating behavior"
               cp "$work/signed" "$ARTIFACTS/stage0-head"
+              chmod +x "$ARTIFACTS/stage0-head"
               echo gap > "$ARTIFACTS/stage0-head.proof"
             else
               test "$rc" -eq 0
@@ -606,6 +610,7 @@ jobs:
             if [ -f "$work/signed" ] && grep -q covers_bodies "$ARTIFACTS/stage0-save-image.log" 2>/dev/null; then
               echo "proof gap: image proof rejected at covers_bodies (upstream supports_body coverage); validating behavior"
               cp "$work/signed" "$ARTIFACTS/stage0-save"
+              chmod +x "$ARTIFACTS/stage0-save"
               echo gap > "$ARTIFACTS/stage0-save.proof"
             else
               test "$rc" -eq 0

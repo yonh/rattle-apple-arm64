@@ -83,6 +83,9 @@ def read_manifest(path):
         if len(fields) < 2:
             raise SystemExit(f"stage0 cache: malformed manifest line: {line}")
         rows.append((fields[0], fields[1], fields[2:]))
+    names = [name for name, _, _ in rows]
+    if len(names) != len(set(names)):
+        raise SystemExit("stage0 cache: duplicate crate name in manifest")
     return rows
 
 

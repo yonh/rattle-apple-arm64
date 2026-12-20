@@ -284,6 +284,58 @@ jobs:
           } > "$ARTIFACTS/stage0-plus-macho.log" 2>&1
           test "$run_rc" -eq 37
 
+      - name: Build and run the stage-0 argv program
+        timeout-minutes: 120
+        run: |
+          cd rattle
+          rm -rf build/stage0-ci-argv "$RUNNER_TEMP/stage0-argv-work"
+          mkdir -p build/stage0-ci-argv
+          cat > build/stage0-ci-argv/main.rt <<'PROGRAM'
+          #![targets("aarch64-macos", "aarch64-ios")]
+          use core::intrinsics::{addr, retype};
+          use core::ptr::NonNull;
+
+          fn main() -> u8 {
+              unsafe {
+                  let bounds: *const [NonNull<u8>; 6] = retype(core::operations::inputs());
+                  let argv: *const [*const u8; 2] = retype((*bounds)[3]);
+                  let envp: *const u8 = retype((*bounds)[4]);
+                  if addr(envp) < addr(argv) + 24 { return 7; }
+                  let arg = (*argv)[1];
+                  let byte = *arg;
+                  if byte == 0 { 8 } else if core::darwin::write(1, arg, 1) == 1 { byte } else { 9 }
+              }
+          }
+          PROGRAM
+          printf 'core ../../bootstrap/apple/core.rt\napp main.rt core\n' > build/stage0-ci-argv/crates
+          set +e
+          WORK="$RUNNER_TEMP/stage0-argv-work" JOBS=2 JOB_MEMORY=2 \
+            reference/stage0/cached.sh --unproved --target macos \
+            build/stage0-ci-argv/crates "$ARTIFACTS/stage0-argv" \
+            > "$ARTIFACTS/stage0-argv-driver.log" 2>&1
+          rc=$?
+          set -e
+          echo "$rc" > "$ARTIFACTS/stage0-argv-driver.exitcode"
+          work="$RUNNER_TEMP/stage0-argv-work/macos"
+          for f in proof.log target.log image.log skipped uncompiled stubs; do
+            if [ -f "$work/$f" ]; then cp "$work/$f" "$ARTIFACTS/stage0-argv-$f"; fi
+          done
+          tail -200 "$ARTIFACTS/stage0-argv-driver.log"
+          test "$rc" -eq 0
+          set +e
+          "$ARTIFACTS/stage0-argv" Z > "$ARTIFACTS/stage0-argv.stdout" 2> "$ARTIFACTS/stage0-argv.stderr"
+          run_rc=$?
+          set -e
+          echo "$run_rc" > "$ARTIFACTS/stage0-argv.exitcode"
+          {
+            file "$ARTIFACTS/stage0-argv"
+            otool -hv "$ARTIFACTS/stage0-argv"
+            codesign --verify --strict --verbose=2 "$ARTIFACTS/stage0-argv"
+          } > "$ARTIFACTS/stage0-argv-macho.log" 2>&1
+          # With Z as the first argument, the program prints Z and exits 90.
+          test "$run_rc" -eq 90
+          test "$(cat "$ARTIFACTS/stage0-argv.stdout")" = "Z"
+
       - name: Build and run the bump allocator smoke program
         timeout-minutes: 180
         run: |

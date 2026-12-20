@@ -28,7 +28,7 @@ Each line of `crates` has a crate's name, its root file relative to that list, a
 | `SKIPPED`, `UNCOMPILED` | Files that list the items which may be skipped, but for functions' bodies, and the functions which may be left uncompiled | Any may |
 | `WORK` | A folder for the steps' results. A run goes on from what is there, so empty it when the source changes. | A new one |
 
-`cached.sh` has the same interface and reuses prior results through `STAGE0_CACHE_DIR` (default `~/.cache/rattle-stage0`). It requires an explicit `WORK`. A result is reused only when its key covers the target, the limits, the AnTT build, the compiler's inputs, the manifest prefix and every source file of the crate. This is a build cache: it does not make the front end proved.
+`cached.sh` has the same interface and reuses prior results through `STAGE0_CACHE_DIR` (default `~/.cache/rattle-stage0`). It requires an explicit `WORK`. A result is reused only when its key covers the target, the limits, the AnTT build, the compiler's inputs, the manifest prefix and every source file of the crate. It is not saved when those inputs change while compilation is running. This is a build cache: it does not make the front end proved.
 
 ## Apple targets
 

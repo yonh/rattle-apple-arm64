@@ -172,7 +172,12 @@ def save(args):
     if not work.is_dir():
         return 0
     rows = read_manifest(manifest)
-    keys = keys_for(manifest, target, common_fingerprint(os.environ.get("ANTT", "antt")))
+    common = common_fingerprint(os.environ.get("ANTT", "antt"))
+    input_record = work / ".stage0-cache-common"
+    if not input_record.is_file() or input_record.read_text().strip() != common:
+        print("stage0 cache: compiler inputs changed during the run; not saving", file=sys.stderr)
+        return 0
+    keys = keys_for(manifest, target, common)
     starts = {}
     for name, _, _ in rows:
         path = work / f"Crate_{name}"
@@ -220,8 +225,11 @@ def save(args):
 def restore(args):
     manifest, work, target, cache_dir = Path(args[0]), Path(args[1]), args[2], Path(args[3])
     rows = read_manifest(manifest)
-    keys = keys_for(manifest, target, common_fingerprint(os.environ.get("ANTT", "antt")))
+    common = common_fingerprint(os.environ.get("ANTT", "antt"))
+    keys = keys_for(manifest, target, common)
     work = workdir(work, target)
+    work.mkdir(parents=True, exist_ok=True)
+    (work / ".stage0-cache-common").write_text(common + "\n")
     restored = 0
     modules = set()
     for crate, _, _ in rows:

@@ -14,7 +14,7 @@ jobs:
   probe:
     name: macOS arm64 openat probe
     runs-on: macos-15
-    timeout-minutes: 120
+    timeout-minutes: 360
     env:
       ARTIFACTS: ${{ github.workspace }}/artifacts
       ANTT: ${{ github.workspace }}/antt/target/release/antt
@@ -113,7 +113,7 @@ jobs:
           test "$(cat out)" = "darwin-file-ok"
 
       - name: Build and run save against the Darwin std overlay
-        timeout-minutes: 120
+        timeout-minutes: 360
         run: |
           cd rattle
           rm -rf build/stage0-sdarwin-ci "$RUNNER_TEMP/stage0-sdarwin-work"

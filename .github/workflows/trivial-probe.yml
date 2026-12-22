@@ -1,5 +1,8 @@
 name: trivial probe
 on:
+  push:
+    branches:
+      - devin/darwin-file-creation
   workflow_dispatch:
 jobs:
   trivial:

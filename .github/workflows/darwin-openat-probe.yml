@@ -13,7 +13,7 @@ concurrency:
 jobs:
   probe:
     name: macOS arm64 openat probe
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 360
     env:
       ARTIFACTS: ${{ github.workspace }}/artifacts

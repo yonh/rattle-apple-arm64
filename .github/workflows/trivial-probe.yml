@@ -1,0 +1,9 @@
+name: trivial probe
+on:
+  workflow_dispatch:
+jobs:
+  trivial:
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - run: echo hello && uname -m

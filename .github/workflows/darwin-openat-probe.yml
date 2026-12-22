@@ -24,6 +24,7 @@ jobs:
       - name: Install GNU build tools
         timeout-minutes: 20
         run: |
+          mkdir -p "$ARTIFACTS"
           brew install bash coreutils gnu-sed findutils jq bc zstd 2>&1 | tee "$ARTIFACTS/brew.log"
           {
             echo /opt/homebrew/bin

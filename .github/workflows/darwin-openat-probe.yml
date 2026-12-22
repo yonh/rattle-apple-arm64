@@ -21,6 +21,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install GNU build tools
+        timeout-minutes: 20
+        run: |
+          brew install bash coreutils gnu-sed findutils jq bc zstd 2>&1 | tee "$ARTIFACTS/brew.log"
+          {
+            echo /opt/homebrew/bin
+            echo /opt/homebrew/opt/coreutils/libexec/gnubin
+            echo /opt/homebrew/opt/gnu-sed/libexec/gnubin
+            echo /opt/homebrew/opt/findutils/libexec/gnubin
+          } >> "$GITHUB_PATH"
+
       - name: Seed the stage-0 compiler cache
         run: |
           mkdir -p "$ARTIFACTS"

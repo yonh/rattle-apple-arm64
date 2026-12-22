@@ -1,0 +1,233 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The loader and function theorems for the source and layout used by this build.
+
+from Build.Layout use value as hints
+from Build.Statics use value as ids
+from Build.Whole use value as source
+from Prim.Native.Nat use ℕ, ◌^◌, ◌≤◌
+from RattleDarwinProcess.MachO use Destination
+from RattleDarwinProcess.Process use DarwinLaunch, is_valid_launch
+from RattleFunction.Function use Implements
+from RattleMiniArm64.Directory use end_of_image, file_end
+from RattleMiniArm64.Linker use bytes_from_pieces
+from RattleMiniArm64.MachO use payload
+from RattleMiniArm64Proof.Entering use linked_implements, supported
+from RattleMiniArm64Proof.Linker use Built, Loaded, cpu, executable, host
+from RattleMiniArm64Proof.Main use RunsMain, runs_main
+from RattleMiniArm64Proof.Relocations use
+    LoadedData, Relocates, Starts, Table, data_loaded, relocates, same_byte, startup, table_loaded
+from RattleMiniArm64Proof.StaticBytes use MainMemory, main_memory
+from std.Bool use true
+from std.List use List
+from std.Path use refl, ◌≡◌
+
+abbrev pub contents : List ℕ → List ℕ
+contents = payload (file_end hints.sizes)
+
+mod _ (dest : Destination) (pieces : List (List ℕ)) (bytes : List ℕ) (launch : DarwinLaunch)
+    (built : Built source ids hints dest pieces)
+    (valid : is_valid_launch dest (executable hints dest bytes) launch ≡ true)
+    (small : end_of_image hints.sizes ≤ 2 ^ 31)
+    (preserved : contents (bytes_from_pieces pieces) ≡ contents bytes) where
+  abbrev program : Loaded
+  program = record {
+    source = source;
+    ids = ids;
+    hints = hints;
+    dest = dest;
+    pieces = pieces;
+    published = bytes;
+    launch = launch;
+    built = built;
+    valid = valid;
+    arm = refl;
+    small = small;
+    text = λ a lo hi.
+        same_byte (file_end hints.sizes) (bytes_from_pieces pieces) bytes preserved a lo
+          (omega only hi);
+  }
+
+  covers_bodies : supported program ≡ true
+  unfolding RattleMini.Control.plan_for RattleMini.Control.size_for RattleMini.Control.storage_at
+      RattleMini.Objects.alignment RattleMini.Objects.element RattleMini.Objects.advance
+      RattleMini.Objects.field RattleMini.Operands.write RattleMini.Objects.move
+      RattleMini.Control.homes_from RattleMini.Control.plan_with RattleMini.Control.in_group
+      RattleMini.Control.in_groups RattleMini.Simple.simple RattleMini.Simple.evaluate
+      RattleMini.Operands.local RattleMini.Statements.Scalars.computed RattleMini.Operands.read
+      RattleMini.Objects.get RattleMini.Objects.set RattleMini.Objects.size
+      RattleMini.Layouts.extent RattleMini.Layouts.find_field RattleMini.Layouts.arrangement
+      RattleMini.Settled.settled RattleMini.Layouts.level RattleMini.Simple.run_intrinsic
+      RattleMini.Operands.place RattleMini.Operands.read_word RattleMini.Operands.item_address
+      RattleMini.Linker.Directory.places RattleMini.Linker.Directory.look_up
+      RattleMini.Linker.Directory.hash RattleMini.Linker.Directory.same_item
+      RattleMini.Linker.Directory.compare_items Rattle.base.specs.Item.child_id
+      RattleMini.Arithmetic.Terms.are_equal RattleMini.Arithmetic.Terms.both
+      RattleMini.Arithmetic.Terms.by_halves RattleMini.Arithmetic.Terms.differ
+      RattleMini.Arithmetic.Terms.difference RattleMini.Arithmetic.Terms.either
+      RattleMini.Arithmetic.Terms.is_before RattleMini.Arithmetic.Terms.is_zero
+      RattleMini.Arithmetic.Terms.minus RattleMini.Arithmetic.Terms.pick
+      RattleMini.Arithmetic.Terms.picked RattleMini.Arithmetic.Terms.plus
+      RattleMini.Arithmetic.Terms.product RattleMini.Arithmetic.Terms.product_is_long
+      RattleMini.Arithmetic.Terms.shifted_left RattleMini.Arithmetic.Terms.shifted_right
+      RattleMini.Arithmetic.Terms.sum RattleMini.Arithmetic.Terms.times
+      RattleMini.Arithmetic.add_overflows RattleMini.Arithmetic.amount_of
+      RattleMini.Arithmetic.bool_not RattleMini.Arithmetic.carry_overflows
+      RattleMini.Arithmetic.div_overflows RattleMini.Arithmetic.equal
+      RattleMini.Arithmetic.extended RattleMini.Arithmetic.funneled RattleMini.Arithmetic.high_half
+      RattleMini.Arithmetic.is_negative RattleMini.Arithmetic.is_outside
+      RattleMini.Arithmetic.largest RattleMini.Arithmetic.less RattleMini.Arithmetic.magnitude
+      RattleMini.Arithmetic.moved_left RattleMini.Arithmetic.moved_right
+      RattleMini.Arithmetic.mul_overflows RattleMini.Arithmetic.negated_if
+      RattleMini.Arithmetic.ones RattleMini.Arithmetic.quotient RattleMini.Arithmetic.rest
+      RattleMini.Arithmetic.reverse RattleMini.Arithmetic.reversed RattleMini.Arithmetic.rotated
+      RattleMini.Arithmetic.saturate RattleMini.Arithmetic.saturating_cast
+      RattleMini.Arithmetic.signs_differ RattleMini.Arithmetic.sub_overflows
+      RattleMini.Arithmetic.subtracted RattleMini.Arithmetic.zeros_above
+      RattleMini.Arithmetic.zeros_below RattleMini.Chunks.contents_of RattleMini.Code.ahead_of
+      RattleMini.Code.at_base RattleMini.Code.before RattleMini.Code.by_spec
+      RattleMini.Code.bytes_before RattleMini.Code.displaced RattleMini.Code.emit
+      RattleMini.Code.given RattleMini.Code.if_below RattleMini.Code.in_memory
+      RattleMini.Code.in_register RattleMini.Code.is_valid RattleMini.Code.jump
+      RattleMini.Code.jump_back RattleMini.Code.jump_if RattleMini.Code.mentions_before
+      RattleMini.Code.nothing RattleMini.Code.parts_of RattleMini.Code.quickly
+      RattleMini.Code.with_immediate RattleMini.Code.◌++◌ RattleMini.Commands.command_code
+      RattleMini.Commands.copying RattleMini.Commands.displaced RattleMini.Commands.either_way
+      RattleMini.Commands.filling RattleMini.Commands.from_rax RattleMini.Commands.in_order
+      RattleMini.Commands.in_registers RattleMini.Commands.jump_over RattleMini.Commands.locate
+      RattleMini.Commands.moves RattleMini.Commands.plus RattleMini.Commands.spreading
+      RattleMini.Commands.widest RattleMini.Control.begin_storage RattleMini.Control.bits_of
+      RattleMini.Control.branch RattleMini.Control.call_statement RattleMini.Control.compiled
+      RattleMini.Control.compiled_in RattleMini.Control.function_code RattleMini.Control.has_key
+      RattleMini.Control.in_words RattleMini.Control.is_one_of RattleMini.Control.or_stub
+      RattleMini.Control.run_arms RattleMini.Control.run_body RattleMini.Control.run_statement
+      RattleMini.Control.simply RattleMini.Control.without_sign RattleMini.Data.descriptor_datum
+      RattleMini.Data.local_contents RattleMini.Data.static_datum RattleMini.Data.table_datum
+      RattleMini.Index.find RattleMini.Linker.Directory.compare_symbols
+      RattleMini.Linker.Directory.is_listed RattleMini.Linker.Directory.offset_of
+      RattleMini.Linker.Directory.same_symbol RattleMini.Linker.Header.header_page
+      RattleMini.Linker.Quick.code_before RattleMini.Linker.Quick.flush
+      RattleMini.Linker.Quick.flush_if_long RattleMini.Linker.Quick.lay_code
+      RattleMini.Linker.Quick.padded_words RattleMini.Linker.Quick.words_of
+      RattleMini.Linker.Slots.definition_at RattleMini.Linker.Slots.is_fine
+      RattleMini.Linker.Slots.lay RattleMini.Linker.Slots.pointer_list
+      RattleMini.Linker.Slots.slot_for RattleMini.Linker.bytes_for RattleMini.Linker.is_whole
+      RattleMini.Linker.jobs RattleMini.Linker.pack RattleMini.Linker.piece
+      RattleMini.Linker.piece_count RattleMini.Linker.piece_for RattleMini.Linker.quick_piece_for
+      RattleMini.Objects.build RattleMini.Objects.fill_array RattleMini.Objects.get_variant
+      RattleMini.Objects.load_integer RattleMini.Objects.look_up RattleMini.Objects.plus
+      RattleMini.Objects.runs RattleMini.Objects.set_tag RattleMini.Objects.store_integer
+      RattleMini.Objects.times RattleMini.Objects.write_fields RattleMini.Operands.callee_code
+      RattleMini.Operands.callee_pointer RattleMini.Operands.source RattleMini.Operands.table
+      RattleMini.Operands.type_of RattleMini.Operands.unless_among RattleMini.Program.code_for
+      RattleMini.Program.define RattleMini.Program.is_complete RattleMini.Program.may_keep
+      RattleMini.Program.piece RattleMini.Runtime.Drafts.appended
+      RattleMini.Runtime.Drafts.assembled RattleMini.Runtime.assemble_all
+      RattleMini.Runtime.calls_among RattleMini.Runtime.runtime_definitions
+      RattleMini.Statements.Atomics.at_pointer RattleMini.Statements.Atomics.atomic_width
+      RattleMini.Statements.Atomics.exchange_code RattleMini.Statements.Atomics.fence_code
+      RattleMini.Statements.Atomics.load_code RattleMini.Statements.Atomics.subtract_code
+      RattleMini.Statements.Atomics.update_code RattleMini.Statements.Calls.as_word
+      RattleMini.Statements.Calls.call_code RattleMini.Statements.Calls.function_call
+      RattleMini.Statements.Calls.go_to RattleMini.Statements.Calls.keep_result
+      RattleMini.Statements.Calls.lay RattleMini.Statements.Calls.leave
+      RattleMini.Statements.Calls.pass RattleMini.Statements.Calls.pass_all
+      RattleMini.Statements.Calls.prologue RattleMini.Statements.Calls.put
+      RattleMini.Statements.Calls.receive RattleMini.Statements.Calls.receive_all
+      RattleMini.Statements.Calls.refer RattleMini.Statements.Calls.return_code
+      RattleMini.Statements.Calls.routine_call RattleMini.Statements.Calls.spill_registers
+      RattleMini.Statements.Calls.stub RattleMini.Statements.Calls.to_overflow
+      RattleMini.Statements.Calls.word_in RattleMini.Statements.Floats.float_code
+      RattleMini.Statements.Floats.in_xmm RattleMini.Statements.Scalars.by_sign
+      RattleMini.Statements.Vectors.lane_number RattleMini.Statements.Vectors.lane_of
+      RattleMini.Statements.Vectors.lane_type RattleMini.Statements.Vectors.make
+      RattleMini.Statements.Vectors.top_bit RattleMini.Statements.Vectors.vector
+      RattleMini.Streams.all_down RattleMini.Streams.all_filled RattleMini.Streams.all_up
+      RattleMini.Streams.bytes_up RattleMini.X64.based RattleMini.X64.compared
+      RattleMini.X64.comparing RattleMini.X64.comparison RattleMini.X64.comparison_step
+      RattleMini.X64.depth_of RattleMini.X64.direct RattleMini.X64.displacement
+      RattleMini.X64.division_step RattleMini.X64.fails_if RattleMini.X64.frame_address
+      RattleMini.X64.into RattleMini.X64.is_chain RattleMini.X64.item_address
+      RattleMini.X64.long_division RattleMini.X64.long_operands RattleMini.X64.on_registers
+      RattleMini.X64.operands RattleMini.X64.reload RattleMini.X64.shift_of
+      RattleMini.X64.skip_equal_words RattleMini.X64.skipping RattleMini.X64.small_number
+      RattleMini.X64.source RattleMini.X64.spill RattleMini.X64.unary_instruction
+      RattleMini.X64.until_zero RattleMini.X64.with_source RattleMiniArm64.A64.based
+      RattleMiniArm64.A64.compared RattleMiniArm64.A64.comparing RattleMiniArm64.A64.comparison
+      RattleMiniArm64.A64.comparison_step RattleMiniArm64.A64.direct
+      RattleMiniArm64.A64.displacement RattleMiniArm64.A64.division_step
+      RattleMiniArm64.A64.fails_if RattleMiniArm64.A64.into RattleMiniArm64.A64.is_chain
+      RattleMiniArm64.A64.item_address RattleMiniArm64.A64.long_division
+      RattleMiniArm64.A64.long_operands RattleMiniArm64.A64.on_registers
+      RattleMiniArm64.A64.operands RattleMiniArm64.A64.popcount_code RattleMiniArm64.A64.reload
+      RattleMiniArm64.A64.skip_equal_words RattleMiniArm64.A64.skipping
+      RattleMiniArm64.A64.small_number RattleMiniArm64.A64.spill RattleMiniArm64.A64.unary_code
+      RattleMiniArm64.A64.until_zero RattleMiniArm64.Code.add_imm RattleMiniArm64.Code.emit
+      RattleMiniArm64.Code.jump RattleMiniArm64.Code.jump_back RattleMiniArm64.Code.jump_if
+      RattleMiniArm64.Code.load_above RattleMiniArm64.Code.load_at RattleMiniArm64.Code.load_below
+      RattleMiniArm64.Code.mov64 RattleMiniArm64.Code.mov64_fixed RattleMiniArm64.Code.store_above
+      RattleMiniArm64.Code.store_at RattleMiniArm64.Code.store_below RattleMiniArm64.Code.sub_imm
+      RattleMiniArm64.Commands.command_code RattleMiniArm64.Commands.copying
+      RattleMiniArm64.Commands.either_way RattleMiniArm64.Commands.filling
+      RattleMiniArm64.Commands.from_acc RattleMiniArm64.Commands.in_order
+      RattleMiniArm64.Commands.in_registers RattleMiniArm64.Commands.jump_over
+      RattleMiniArm64.Commands.moves RattleMiniArm64.Commands.spreading
+      RattleMiniArm64.Control.call_statement RattleMiniArm64.Control.compiled
+      RattleMiniArm64.Control.compiled_in RattleMiniArm64.Control.function_code
+      RattleMiniArm64.Control.or_stub RattleMiniArm64.Control.run_arms
+      RattleMiniArm64.Control.run_body RattleMiniArm64.Control.run_statement
+      RattleMiniArm64.Control.simply RattleMiniArm64.Directory.offset_of
+      RattleMiniArm64.Linker.bytes_for RattleMiniArm64.Linker.is_whole RattleMiniArm64.Linker.jobs
+      RattleMiniArm64.Linker.piece RattleMiniArm64.Linker.piece_count
+      RattleMiniArm64.Linker.piece_for RattleMiniArm64.MachO.header_page
+      RattleMiniArm64.MachO.linkedit_layout RattleMiniArm64.Program.code_for
+      RattleMiniArm64.Program.define RattleMiniArm64.Program.is_complete
+      RattleMiniArm64.Program.may_keep RattleMiniArm64.Program.piece
+      RattleMiniArm64.Runtime.call_got_x22 RattleMiniArm64.Runtime.calls_among
+      RattleMiniArm64.Runtime.exit_syscall_code RattleMiniArm64.Runtime.load_got_at
+      RattleMiniArm64.Runtime.map_pages_code RattleMiniArm64.Runtime.posix_syscall_code
+      RattleMiniArm64.Runtime.remap_pages_code RattleMiniArm64.Runtime.report_code
+      RattleMiniArm64.Runtime.row_definition RattleMiniArm64.Runtime.runtime_definitions
+      RattleMiniArm64.Runtime.spawn_code RattleMiniArm64.Runtime.start_code
+      RattleMiniArm64.Runtime.unmap_pages_code RattleMiniArm64.Runtime.wait_code
+      RattleMiniArm64.Runtime.wake_code RattleMiniArm64.Statements.Atomics.at_pointer
+      RattleMiniArm64.Statements.Atomics.atomic_width
+      RattleMiniArm64.Statements.Atomics.exchange_code
+      RattleMiniArm64.Statements.Atomics.fence_code RattleMiniArm64.Statements.Atomics.load_code
+      RattleMiniArm64.Statements.Atomics.rmw_op RattleMiniArm64.Statements.Atomics.subtract_code
+      RattleMiniArm64.Statements.Atomics.update_code RattleMiniArm64.Statements.Calls.call_code
+      RattleMiniArm64.Statements.Calls.function_call RattleMiniArm64.Statements.Calls.go_to
+      RattleMiniArm64.Statements.Calls.image_base_at RattleMiniArm64.Statements.Calls.keep_result
+      RattleMiniArm64.Statements.Calls.leave RattleMiniArm64.Statements.Calls.link_frame
+      RattleMiniArm64.Statements.Calls.open_frame RattleMiniArm64.Statements.Calls.pass
+      RattleMiniArm64.Statements.Calls.pass_all RattleMiniArm64.Statements.Calls.prologue
+      RattleMiniArm64.Statements.Calls.put RattleMiniArm64.Statements.Calls.return_code
+      RattleMiniArm64.Statements.Calls.routine_call
+      RattleMiniArm64.Statements.Calls.spill_registers RattleMiniArm64.Statements.Calls.stack_guard
+      RattleMiniArm64.Statements.Calls.stub RattleMiniArm64.Statements.Floats.float_code
+      RattleMiniArm64.Statements.Floats.in_vec RattleMiniArm64.Streams.all_down
+      RattleMiniArm64.Streams.all_filled RattleMiniArm64.Streams.all_up
+      RattleMiniArm64.Streams.bytes_up
+  covers_bodies = refl
+
+  abbrev pub Contract : Type 1
+  Contract =
+      LoadedData program
+      × Table program
+      × Relocates program
+      × Starts program
+      × MainMemory program
+      × ((id : ℕ) → Implements (cpu program) (host program).setting id)
+      × RunsMain program
+
+  pub compiled : Contract
+  compiled =
+      let loaded = data_loaded program preserved in
+      let listed = table_loaded program loaded in
+      let moved = relocates program listed in
+      let started = startup program moved in
+      let memory = main_memory program loaded in
+      let implements = linked_implements program covers_bodies in
+      (loaded, listed, moved, started, memory, implements,
+        runs_main program started memory implements)

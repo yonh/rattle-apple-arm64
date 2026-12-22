@@ -18,6 +18,7 @@ jobs:
     env:
       ARTIFACTS: ${{ github.workspace }}/artifacts
       ANTT: ${{ github.workspace }}/antt/target/release/antt
+      STAGE0_CACHE_DIR: ${{ github.workspace }}/rattle/build/stage0-cache
     steps:
       - uses: actions/checkout@v4
 
